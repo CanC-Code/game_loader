@@ -10,6 +10,8 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.view.MotionEvent
+import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -195,7 +197,16 @@ class MainActivity : AppCompatActivity() {
             settings.allowFileAccess = true
             addJavascriptInterface(PyBridge(), "GameBridge")
             webViewClient = WebViewClient()
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
+                    val line = "[JS ${msg.messageLevel()}] ${msg.message()} (:${msg.lineNumber()})"
+                    runOnUiThread {
+                        val prev = outputView.text.toString()
+                        outputView.text = if (prev.isEmpty()) line else "$prev\n$line"
+                    }
+                    return true
+                }
+            }
         }
         gameRecycler = findViewById(R.id.gameRecycler)
         emptyView = findViewById(R.id.emptyView)
@@ -250,6 +261,42 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<MaterialButton>(R.id.btnReloadWeb).setOnClickListener {
             gameWebView.reload()
+        }
+
+        val gamepadOverlay = findViewById<FrameLayout>(R.id.gamepadOverlay)
+        findViewById<MaterialButton>(R.id.btnTogglePad).setOnClickListener {
+            gamepadOverlay.visibility =
+                if (gamepadOverlay.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+
+        val padMap = listOf(
+            R.id.padUp to "ArrowUp",
+            R.id.padDown to "ArrowDown",
+            R.id.padLeft to "ArrowLeft",
+            R.id.padRight to "ArrowRight",
+            R.id.padA to "KeyZ",
+            R.id.padB to "KeyX"
+        )
+        padMap.forEach { (id, key) ->
+            findViewById<MaterialButton>(id).setOnTouchListener { v, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        gameWebView.evaluateJavascript(
+                            "window.dispatchEvent(new KeyboardEvent('keydown',{key:'$key',code:'$key'}));",
+                            null
+                        )
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        gameWebView.evaluateJavascript(
+                            "window.dispatchEvent(new KeyboardEvent('keyup',{key:'$key',code:'$key'}));",
+                            null
+                        )
+                    }
+                }
+                true
+            }
         }
 
         val filterBtns = mapOf(
