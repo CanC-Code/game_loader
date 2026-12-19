@@ -853,4 +853,35 @@ class MainActivity : AppCompatActivity() {
         executor.shutdownNow()
         super.onDestroy()
     }
+
+    private fun importZipCartridge(uri: Uri) {
+        val rawName = resolveFileName(uri)?.substringBeforeLast('.') ?: "cart_${System.currentTimeMillis()}"
+        val destDir = File(internalGamesDir, rawName).apply { mkdirs() }
+        var count = 0
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                ZipInputStream(input).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val outFile = File(destDir, entry.name)
+                        if (outFile.canonicalPath.startsWith(destDir.canonicalPath)) {
+                            if (entry.isDirectory) {
+                                outFile.mkdirs()
+                            } else {
+                                outFile.parentFile?.mkdirs()
+                                outFile.outputStream().use { out -> zis.copyTo(out) }
+                                count++
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+            outputView.text = "Imported cartridge '$rawName' ($count files)"
+        } catch (e: Throwable) {
+            outputView.text = "ZIP import error: ${e.message}"
+        }
+        refreshList()
+    }
 }
