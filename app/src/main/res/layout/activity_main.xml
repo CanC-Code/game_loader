@@ -133,21 +133,39 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:gravity="center"
-                    android:text="No .py games yet.\nOpen ☰ menu to import a file or set a games folder."
+                    android:text="No .py or .html games yet.\nOpen ☰ menu to import a file or set a games folder."
                     android:textAlignment="center"
                     android:textColor="@color/text_secondary"
                     android:textSize="14sp"
                     android:visibility="gone" />
 
-                <TextView
-                    android:id="@+id/consoleLabel"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="CONSOLE"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/consoleLabel"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="CONSOLE"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnClearConsole"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="6dp"
+                        android:text="Clear"
+                        android:textColor="@color/accent_secondary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/outputView"
@@ -178,7 +196,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_card"
-                    android:hint="script_name.py"
+                    android:hint="script_name.py or game.html"
                     android:padding="10dp"
                     android:singleLine="true"
                     android:textColor="@color/text_primary"
@@ -194,7 +212,7 @@
                     android:background="@color/console_bg"
                     android:fontFamily="monospace"
                     android:gravity="top|start"
-                    android:hint="# Write your Python code here..."
+                    android:hint="# Write your Python or HTML/JS code here..."
                     android:inputType="textMultiLine|textNoSuggestions"
                     android:padding="12dp"
                     android:textColor="@color/text_primary"
@@ -227,6 +245,32 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
+
+        <!-- Embedded WebView Runner Overlay (for .html/.htm/.js) -->
+        <FrameLayout
+            android:id="@+id/webContainer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/bg_dark"
+            android:visibility="gone">
+
+            <WebView
+                android:id="@+id/gameWebView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCloseWeb"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_gravity="top|end"
+                android:layout_margin="12dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Close"
+                android:textSize="12sp" />
+        </FrameLayout>
 
         <!-- Floating Exit Fullscreen Button -->
         <ImageButton
