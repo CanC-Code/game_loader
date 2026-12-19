@@ -6,7 +6,7 @@ import runpy
 import contextlib
 import traceback
 
-SUPPORTED_EXTS = (".py", ".html", ".htm", ".js")
+SUPPORTED_EXTS = (".py", ".html", ".htm", ".js", ".lua")
 _BRIDGE_STATE = {"count": 0, "last": "ready"}
 
 

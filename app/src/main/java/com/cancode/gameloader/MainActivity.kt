@@ -34,7 +34,10 @@ import com.chaquo.python.android.AndroidPlatform
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.navigation.NavigationView
 import org.json.JSONObject
+import org.luaj.jse.JsePlatform
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.PrintStream
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -47,9 +50,11 @@ data class GameEntry(
     val badge: String get() = when (ext) {
         "html", "htm" -> "WEB"
         "js" -> "JS"
+        "lua" -> "LUA"
         else -> "PY"
     }
     val isWeb: Boolean get() = ext == "html" || ext == "htm" || ext == "js"
+    val isLua: Boolean get() = ext == "lua"
 }
 
 class GameAdapter(
@@ -113,7 +118,7 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private var currentTask: Future<*>? = null
     private var currentWebDir: String = ""
-    private val supportedExts = setOf("py", "html", "htm", "js")
+    private val supportedExts = setOf("py", "html", "htm", "js", "lua")
 
     private val prefs by lazy { getSharedPreferences("game_loader_prefs", MODE_PRIVATE) }
     private val keyFolderUri = "custom_folder_uri"
@@ -405,10 +410,18 @@ class MainActivity : AppCompatActivity() {
 
         File(internalGamesDir, "hello_python.py").writeText(pyHello)
         File(internalGamesDir, "multilayer_canvas.html").writeText(multiLayerHtml)
+        val luaHello = """
+            print("Hello from Lua 5.2 (LuaJ)!")
+            for i = 1, 5 do
+                print("Lua tick " .. i .. "/5")
+            end
+        """.trimIndent()
+
         File(internalGamesDir, "hybrid_bridge.html").writeText(hybridHtml)
+        File(internalGamesDir, "hello_lua.lua").writeText(luaHello)
 
         setMode(editMode = false)
-        outputView.text = "Added 3 starter templates:\n• hello_python.py\n• multilayer_canvas.html\n• hybrid_bridge.html"
+        outputView.text = "Added 4 starter templates:\n• hello_python.py\n• multilayer_canvas.html\n• hybrid_bridge.html\n• hello_lua.lua"
         refreshList()
     }
 
@@ -501,6 +514,26 @@ class MainActivity : AppCompatActivity() {
                 gameWebView.loadDataWithBaseURL("file://$currentWebDir/", html, "text/html", "UTF-8", null)
             } else {
                 gameWebView.loadUrl("file://${fileToRun.absolutePath}")
+            }
+            return
+        }
+
+        if (entry.isLua) {
+            outputView.text = "Running ${entry.name} (Lua)..."
+            currentTask = executor.submit {
+                val out = try {
+                    val buf = ByteArrayOutputStream()
+                    val ps = PrintStream(buf)
+                    val globals = JsePlatform.standardGlobals()
+                    globals.STDOUT = ps
+                    globals.STDERR = ps
+                    globals.loadfile(fileToRun.absolutePath).call()
+                    ps.flush()
+                    buf.toString("UTF-8").ifEmpty { "(finished with no output)" }
+                } catch (e: Throwable) {
+                    "Lua error: ${e.message ?: e.javaClass.simpleName}"
+                }
+                runOnUiThread { outputView.text = out }
             }
             return
         }
