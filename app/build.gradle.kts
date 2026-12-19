@@ -8,6 +8,12 @@ android {
     namespace = "com.cancode.gameloader"
     compileSdk = 34
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
     defaultConfig {
         applicationId = "com.cancode.gameloader"
         minSdk = 24

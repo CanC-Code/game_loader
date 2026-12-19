@@ -39,6 +39,7 @@ import org.json.JSONObject
 import org.luaj.vm2.lib.jse.JsePlatform
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipInputStream
 import java.io.PrintStream
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -95,6 +96,29 @@ class GameAdapter(
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        init {
+            try {
+                System.loadLibrary("gameloader_native")
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private external fun nativeCall(payload: String): String
+    private external fun nativeTriggerPython(payload: String)
+
+    @Suppress("unused")
+    fun onNativeEvent(jsonPayload: String) {
+        scheduler.submit("native_to_py", TaskScheduler.Priority.HIGH) {
+            val py = Python.getInstance().getModule("runner")
+            val reply = py.callAttr("handle_bridge", jsonPayload, currentWebDir).toString()
+            runOnUiThread {
+                outputView.text = "[C→PY] $reply"
+            }
+        }
+    }
+
     private lateinit var drawerLayout: DrawerLayout
     private lateinit var topBar: LinearLayout
     private lateinit var folderBanner: LinearLayout
@@ -136,7 +160,21 @@ class MainActivity : AppCompatActivity() {
             scheduler.submit("bridge", TaskScheduler.Priority.HIGH) {
                 val reply = try {
                     val obj = JSONObject(jsonPayload)
-                    if (obj.optString("action") == "lua") {
+                    if (obj.optString("action") == "native") {
+                        nativeCall(obj.optString("data", "ping"))
+                    } else if (obj.optString("action") == "schedule") {
+                        val sub = obj.optString("task", "{}")
+                        val prio = when (obj.optString("priority", "NORMAL").uppercase()) {
+                            "HIGH" -> TaskScheduler.Priority.HIGH
+                            "LOW" -> TaskScheduler.Priority.LOW
+                            else -> TaskScheduler.Priority.NORMAL
+                        }
+                        scheduler.submit("script_tick", prio) {
+                            val py = Python.getInstance().getModule("runner")
+                            py.callAttr("handle_bridge", sub, currentWebDir)
+                        }
+                        JSONObject().put("ok", true).put("scheduled", true).toString()
+                    } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)
                         JSONObject().put("ok", true).put("runtime", "lua").put("output", out).toString()
@@ -157,6 +195,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    private val zipLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            uri ?: return@registerForActivityResult
+            importZipCartridge(uri)
+        }
 
     private val importLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -420,6 +464,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.nav_edit -> setMode(true)
                 R.id.nav_templates -> installStarterTemplates()
                 R.id.nav_import -> importLauncher.launch(arrayOf("*/*"))
+                R.id.nav_import_zip -> zipLauncher.launch(arrayOf("application/zip", "*/*"))
                 R.id.nav_set_folder -> folderPickerLauncher.launch(null)
                 R.id.nav_reset_folder -> {
                     prefs.edit().remove(keyFolderUri).apply()
