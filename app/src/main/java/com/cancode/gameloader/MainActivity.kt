@@ -115,6 +115,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cacheRunDir: File
     private lateinit var adapter: GameAdapter
     private val games = mutableListOf<GameEntry>()
+    private val allGames = mutableListOf<GameEntry>()
+    private var activeFilter: String = "ALL"
     private val executor = Executors.newSingleThreadExecutor()
     private var currentTask: Future<*>? = null
     private var currentWebDir: String = ""
@@ -228,6 +230,25 @@ class MainActivity : AppCompatActivity() {
             gameWebView.loadUrl("about:blank")
             webContainer.visibility = View.GONE
         }
+        findViewById<MaterialButton>(R.id.btnReloadWeb).setOnClickListener {
+            gameWebView.reload()
+        }
+
+        val filterBtns = mapOf(
+            "ALL" to findViewById<MaterialButton>(R.id.filterAll),
+            "PY" to findViewById<MaterialButton>(R.id.filterPy),
+            "WEB" to findViewById<MaterialButton>(R.id.filterWeb),
+            "LUA" to findViewById<MaterialButton>(R.id.filterLua)
+        )
+        filterBtns.forEach { (key, btn) ->
+            btn.setOnClickListener {
+                activeFilter = key
+                filterBtns.forEach { (k, b) ->
+                    b.setTextColor(getColor(if (k == activeFilter) R.color.accent_secondary else R.color.text_secondary))
+                }
+                applyFilter()
+            }
+        }
 
         findViewById<MaterialButton>(R.id.btnSaveScript).setOnClickListener {
             saveEditorScript(runAfter = false)
@@ -237,9 +258,41 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<MaterialButton>(R.id.btnNewFile).setOnClickListener {
-            editFileName.setText("")
-            editCodeArea.setText("")
-            editFileName.requestFocus()
+            val options = arrayOf(
+                "Blank File",
+                "Python CLI Script (.py)",
+                "HTML5 Canvas Game (.html)",
+                "Hybrid Python ↔ JS App (.html)",
+                "Lua Script (.lua)"
+            )
+            AlertDialog.Builder(this)
+                .setTitle("Create New Game / App")
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> {
+                            editFileName.setText("")
+                            editCodeArea.setText("")
+                        }
+                        1 -> {
+                            editFileName.setText("my_script.py")
+                            editCodeArea.setText("print(\"Hello from my new Python app!\")\n")
+                        }
+                        2 -> {
+                            editFileName.setText("my_canvas_game.html")
+                            editCodeArea.setText("<!DOCTYPE html>\n<html><body style='margin:0;background:#0f1117;color:#00d4aa;font-family:monospace'>\n<canvas id='c'></canvas>\n<script>\nconst c=document.getElementById('c'),x=c.getContext('2d');\nc.width=innerWidth;c.height=innerHeight;\nx.fillStyle='#7c5cff';x.fillRect(40,40,120,120);\n</script></body></html>")
+                        }
+                        3 -> {
+                            editFileName.setText("my_hybrid_app.html")
+                            editCodeArea.setText("<!DOCTYPE html>\n<html><body style='background:#0f1117;color:#fff;font-family:monospace;padding:20px'>\n<button onclick=\"GameBridge.send(JSON.stringify({action:'ping'}))\">Ping Python</button>\n<pre id='out'></pre>\n<script>window.onPyMessage=r=>document.getElementById('out').textContent=JSON.stringify(r,null,2);</script>\n</body></html>")
+                        }
+                        4 -> {
+                            editFileName.setText("my_script.lua")
+                            editCodeArea.setText("print(\"Hello from Lua!\")\n")
+                        }
+                    }
+                    editFileName.requestFocus()
+                }
+                .show()
         }
 
         val symbolBar = findViewById<LinearLayout>(R.id.symbolBar)
@@ -477,6 +530,19 @@ class MainActivity : AppCompatActivity() {
             loadInternalGames()
         }
 
+        allGames.clear()
+        allGames.addAll(games)
+        applyFilter()
+    }
+
+    private fun applyFilter() {
+        games.clear()
+        games.addAll(when (activeFilter) {
+            "PY" -> allGames.filter { it.badge == "PY" }
+            "WEB" -> allGames.filter { it.isWeb }
+            "LUA" -> allGames.filter { it.isLua }
+            else -> allGames
+        })
         adapter.notifyDataSetChanged()
         emptyView.visibility = if (games.isEmpty()) View.VISIBLE else View.GONE
         gameRecycler.visibility = if (games.isEmpty()) View.GONE else View.VISIBLE
