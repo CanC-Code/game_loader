@@ -38,7 +38,7 @@ class MainActivity : AppCompatActivity() {
 
         gamesDir = File(filesDir, "games").apply { mkdirs() }
         gameList = findViewById(R.id.gameList)
-        outputView = findViewById(R.id.outputView).apply {
+        outputView = findViewById<TextView>(R.id.outputView).apply {
             movementMethod = ScrollingMovementMethod()
         }
 
