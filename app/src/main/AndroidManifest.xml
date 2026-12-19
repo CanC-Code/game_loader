@@ -5,7 +5,7 @@
         android:allowBackup="true"
         android:label="Game Loader"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+        android:theme="@style/Theme.GameLoader">
         <activity
             android:name=".MainActivity"
             android:exported="true">

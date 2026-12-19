@@ -1,0 +1,11 @@
+<resources>
+    <color name="bg_dark">#0F1117</color>
+    <color name="surface_dark">#1A1D27</color>
+    <color name="surface_elevated">#242836</color>
+    <color name="accent_primary">#7C5CFF</color>
+    <color name="accent_secondary">#00D4AA</color>
+    <color name="text_primary">#F1F3F9</color>
+    <color name="text_secondary">#9AA2B5</color>
+    <color name="console_bg">#090B10</color>
+    <color name="divider_dark">#2A2F3F</color>
+</resources>

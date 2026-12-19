@@ -1,0 +1,8 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/nav_play" android:title="Play Mode (Library)" />
+    <item android:id="@+id/nav_edit" android:title="Edit Mode (Code Editor)" />
+    <item android:id="@+id/nav_import" android:title="Import .py File" />
+    <item android:id="@+id/nav_set_folder" android:title="Set Games Folder" />
+    <item android:id="@+id/nav_reset_folder" android:title="Use Internal Folder" />
+    <item android:id="@+id/nav_sample" android:title="Run Sample Script" />
+</menu>
