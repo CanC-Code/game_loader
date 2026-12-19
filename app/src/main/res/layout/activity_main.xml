@@ -112,6 +112,19 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- Simulated-Thread Scheduler Telemetry Strip -->
+            <TextView
+                android:id="@+id/schedulerStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="#0d111a"
+                android:fontFamily="monospace"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="3dp"
+                android:text="SCHED: IDLE | Q: 0 | 0ms"
+                android:textColor="#00d4aa"
+                android:textSize="10sp" />
+
             <!-- Play Mode Container -->
             <LinearLayout
                 android:id="@+id/playContainer"

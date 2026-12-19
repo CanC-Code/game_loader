@@ -99,6 +99,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var folderBanner: LinearLayout
     private lateinit var folderPathText: TextView
+    private lateinit var schedulerStatusText: TextView
+    private lateinit var scheduler: TaskScheduler
     private lateinit var playContainer: LinearLayout
     private lateinit var editContainer: LinearLayout
     private lateinit var webContainer: FrameLayout
@@ -131,7 +133,7 @@ class MainActivity : AppCompatActivity() {
     inner class PyBridge {
         @JavascriptInterface
         fun send(jsonPayload: String) {
-            executor.execute {
+            scheduler.submit("bridge", TaskScheduler.Priority.HIGH) {
                 val reply = try {
                     val obj = JSONObject(jsonPayload)
                     if (obj.optString("action") == "lua") {
@@ -188,6 +190,13 @@ class MainActivity : AppCompatActivity() {
         topBar = findViewById(R.id.topBar)
         folderBanner = findViewById(R.id.folderBanner)
         folderPathText = findViewById(R.id.folderPathText)
+        schedulerStatusText = findViewById(R.id.schedulerStatusText)
+        scheduler = TaskScheduler(frameBudgetMs = 8L) { q, ms, status, err ->
+            runOnUiThread {
+                val errPart = if (err != null) " | ERR" else ""
+                schedulerStatusText.text = "SCHED: $status | Q: $q | ${ms}ms$errPart"
+            }
+        }
         playContainer = findViewById(R.id.playContainer)
         editContainer = findViewById(R.id.editContainer)
         webContainer = findViewById(R.id.webContainer)
@@ -244,7 +253,8 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<TextView>(R.id.btnStopRun).setOnClickListener {
             currentTask?.cancel(true)
-            outputView.text = "${outputView.text}\n[Stopped]"
+            scheduler.clearAll()
+            outputView.text = "${outputView.text}\n[Stopped & Queue Cleared]"
         }
         val btnReplLang = findViewById<MaterialButton>(R.id.btnReplLang)
         btnReplLang.setOnClickListener {
@@ -794,6 +804,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        scheduler.shutdown()
         executor.shutdownNow()
         super.onDestroy()
     }
