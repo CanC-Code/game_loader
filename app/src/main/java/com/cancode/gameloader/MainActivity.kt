@@ -34,7 +34,7 @@ import com.chaquo.python.android.AndroidPlatform
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.navigation.NavigationView
 import org.json.JSONObject
-import org.luaj.jse.JsePlatform
+import org.luaj.vm2.lib.jse.JsePlatform
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
