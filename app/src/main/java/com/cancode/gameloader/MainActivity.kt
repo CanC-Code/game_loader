@@ -9,6 +9,7 @@ import android.text.method.ScrollingMovementMethod
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -32,8 +33,10 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.navigation.NavigationView
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 data class GameEntry(
     val name: String,
@@ -96,6 +99,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gameRecycler: RecyclerView
     private lateinit var emptyView: TextView
     private lateinit var outputView: TextView
+    private lateinit var consoleInput: EditText
     private lateinit var editFileName: EditText
     private lateinit var editCodeArea: EditText
     private lateinit var btnExitFullscreen: ImageButton
@@ -107,10 +111,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: GameAdapter
     private val games = mutableListOf<GameEntry>()
     private val executor = Executors.newSingleThreadExecutor()
+    private var currentTask: Future<*>? = null
+    private var currentWebDir: String = ""
     private val supportedExts = setOf("py", "html", "htm", "js")
 
     private val prefs by lazy { getSharedPreferences("game_loader_prefs", MODE_PRIVATE) }
     private val keyFolderUri = "custom_folder_uri"
+
+    inner class PyBridge {
+        @JavascriptInterface
+        fun send(jsonPayload: String) {
+            executor.execute {
+                val py = Python.getInstance().getModule("runner")
+                val reply = py.callAttr("handle_bridge", jsonPayload, currentWebDir).toString()
+                val quoted = JSONObject.quote(reply)
+                runOnUiThread {
+                    gameWebView.evaluateJavascript(
+                        "if (window.onPyMessage) window.onPyMessage(JSON.parse($quoted));",
+                        null
+                    )
+                }
+            }
+        }
+    }
 
     private val importLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -151,6 +174,7 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
+            addJavascriptInterface(PyBridge(), "GameBridge")
             webViewClient = WebViewClient()
             webChromeClient = WebChromeClient()
         }
@@ -159,6 +183,7 @@ class MainActivity : AppCompatActivity() {
         outputView = findViewById<TextView>(R.id.outputView).apply {
             movementMethod = ScrollingMovementMethod()
         }
+        consoleInput = findViewById(R.id.consoleInput)
         editFileName = findViewById(R.id.editFileName)
         editCodeArea = findViewById(R.id.editCodeArea)
         btnExitFullscreen = findViewById(R.id.btnExitFullscreen)
@@ -187,6 +212,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.btnClearConsole).setOnClickListener {
             outputView.text = ""
         }
+        findViewById<TextView>(R.id.btnStopRun).setOnClickListener {
+            currentTask?.cancel(true)
+            outputView.text = "${outputView.text}\n[Stopped]"
+        }
+        findViewById<MaterialButton>(R.id.btnConsoleSend).setOnClickListener {
+            runReplInput()
+        }
         findViewById<MaterialButton>(R.id.btnCloseWeb).setOnClickListener {
             gameWebView.loadUrl("about:blank")
             webContainer.visibility = View.GONE
@@ -204,6 +236,7 @@ class MainActivity : AppCompatActivity() {
             when (item.itemId) {
                 R.id.nav_play -> setMode(false)
                 R.id.nav_edit -> setMode(true)
+                R.id.nav_templates -> installStarterTemplates()
                 R.id.nav_import -> importLauncher.launch(arrayOf("*/*"))
                 R.id.nav_set_folder -> folderPickerLauncher.launch(null)
                 R.id.nav_reset_folder -> {
@@ -220,6 +253,119 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
+        refreshList()
+    }
+
+    private fun runReplInput() {
+        val code = consoleInput.text.toString().trim()
+        if (code.isEmpty()) return
+        consoleInput.setText("")
+        currentTask = executor.submit {
+            val py = Python.getInstance().getModule("runner")
+            val result = py.callAttr("eval_expr", code).toString()
+            runOnUiThread {
+                outputView.text = ">>> $code\n$result"
+            }
+        }
+    }
+
+    private fun installStarterTemplates() {
+        val pyHello = """
+            import platform
+            print("Hello from Python", platform.python_version())
+            for i in range(1, 6):
+                print(f"Tick {i}/5")
+        """.trimIndent()
+
+        val multiLayerHtml = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+            <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+            <style>
+              body { margin:0; background:#0f1117; overflow:hidden; font-family:monospace; color:#00d4aa; }
+              canvas { position:absolute; inset:0; width:100vw; height:100vh; }
+              #hud { pointer-events:none; }
+            </style>
+            </head>
+            <body>
+            <canvas id="bg"></canvas>
+            <canvas id="world"></canvas>
+            <canvas id="hud"></canvas>
+            <script>
+              const ids = ["bg","world","hud"];
+              const ctx = {};
+              let w, h, x = 80, y = 120, vx = 3.2, vy = 2.6, taps = 0;
+              function resize() {
+                w = window.innerWidth; h = window.innerHeight;
+                ids.forEach(id => {
+                  const c = document.getElementById(id);
+                  c.width = w; c.height = h;
+                  ctx[id] = c.getContext("2d");
+                });
+                ctx.bg.fillStyle = "#0f1117";
+                ctx.bg.fillRect(0, 0, w, h);
+                ctx.bg.strokeStyle = "#1d2230";
+                for (let gx = 0; gx < w; gx += 32) { ctx.bg.beginPath(); ctx.bg.moveTo(gx,0); ctx.bg.lineTo(gx,h); ctx.bg.stroke(); }
+                for (let gy = 0; gy < h; gy += 32) { ctx.bg.beginPath(); ctx.bg.moveTo(0,gy); ctx.bg.lineTo(w,gy); ctx.bg.stroke(); }
+              }
+              window.addEventListener("resize", resize);
+              window.addEventListener("pointerdown", e => { x = e.clientX; y = e.clientY; taps++; });
+              resize();
+              function loop() {
+                ctx.world.clearRect(0, 0, w, h);
+                x += vx; y += vy;
+                if (x < 20 || x > w - 20) vx *= -1;
+                if (y < 20 || y > h - 20) vy *= -1;
+                ctx.world.fillStyle = "#7c5cff";
+                ctx.world.beginPath(); ctx.world.arc(x, y, 20, 0, Math.PI * 2); ctx.world.fill();
+                ctx.hud.clearRect(0, 0, w, h);
+                ctx.hud.fillStyle = "#00d4aa";
+                ctx.hud.font = "16px monospace";
+                ctx.hud.fillText("3-Layer Canvas | Tap to move | Taps: " + taps, 16, 36);
+                requestAnimationFrame(loop);
+              }
+              loop();
+            </script>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val hybridHtml = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+              body { background:#0f1117; color:#f1f3f9; font-family:monospace; padding:24px; text-align:center; }
+              button { background:#7c5cff; color:#fff; border:none; border-radius:10px; padding:12px 20px; font-size:16px; margin:8px; }
+              pre { background:#090b10; color:#00d4aa; padding:14px; border-radius:10px; text-align:left; overflow:auto; }
+            </style>
+            </head>
+            <body>
+              <h2>Python ↔ JS Hybrid Bridge</h2>
+              <button onclick="send({action:'ping'})">Ping Python</button>
+              <button onclick="send({action:'step',delta:1,input:'tap'})">Step +1 in Python</button>
+              <pre id="log">Waiting for Python...</pre>
+              <script>
+                function send(obj) {
+                  if (window.GameBridge) window.GameBridge.send(JSON.stringify(obj));
+                  else document.getElementById("log").textContent = "GameBridge unavailable";
+                }
+                window.onPyMessage = function(res) {
+                  document.getElementById("log").textContent = JSON.stringify(res, null, 2);
+                };
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+
+        File(internalGamesDir, "hello_python.py").writeText(pyHello)
+        File(internalGamesDir, "multilayer_canvas.html").writeText(multiLayerHtml)
+        File(internalGamesDir, "hybrid_bridge.html").writeText(hybridHtml)
+
+        setMode(editMode = false)
+        outputView.text = "Added 3 starter templates:\n• hello_python.py\n• multilayer_canvas.html\n• hybrid_bridge.html"
         refreshList()
     }
 
@@ -304,11 +450,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (entry.isWeb) {
+            currentWebDir = fileToRun.parent ?: internalGamesDir.absolutePath
             webContainer.visibility = View.VISIBLE
             if (entry.ext == "js") {
                 val js = fileToRun.readText()
                 val html = "<html><body style='background:#0f1117;color:#00d4aa;font-family:monospace;padding:16px;'><pre id='out'></pre><script>const log=(...a)=>{document.getElementById('out').textContent+=a.join(' ')+'\\n'};console.log=log;try{$js}catch(e){log(e)}</script></body></html>"
-                gameWebView.loadDataWithBaseURL("file://${fileToRun.parent}/", html, "text/html", "UTF-8", null)
+                gameWebView.loadDataWithBaseURL("file://$currentWebDir/", html, "text/html", "UTF-8", null)
             } else {
                 gameWebView.loadUrl("file://${fileToRun.absolutePath}")
             }
@@ -316,7 +463,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         outputView.text = "Running ${entry.name}..."
-        executor.execute {
+        currentTask = executor.submit {
             val py = Python.getInstance().getModule("runner")
             val result = py.callAttr("run_script", fileToRun.absolutePath).toString()
             runOnUiThread { outputView.text = result }

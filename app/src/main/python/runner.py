@@ -1,11 +1,13 @@
 import io
 import os
 import sys
+import json
 import runpy
 import contextlib
 import traceback
 
 SUPPORTED_EXTS = (".py", ".html", ".htm", ".js")
+_BRIDGE_STATE = {"count": 0, "last": "ready"}
 
 
 def list_games(games_dir: str) -> list[str]:
@@ -37,5 +39,50 @@ def run_script(script_path: str) -> str:
     return buf.getvalue() or "(finished with no output)"
 
 
+def eval_expr(code: str) -> str:
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                res = eval(code, _BRIDGE_STATE)
+                if res is not None:
+                    print(repr(res))
+            except SyntaxError:
+                exec(code, _BRIDGE_STATE)
+    except Exception:
+        traceback.print_exc(file=buf)
+    return buf.getvalue() or "(ok)"
+
+
+def handle_bridge(payload_json: str, work_dir: str = "") -> str:
+    """Called from WebView JS via window.GameBridge.send(json)."""
+    try:
+        msg = json.loads(payload_json)
+        action = msg.get("action", "ping")
+
+        if action == "ping":
+            return json.dumps({"ok": True, "reply": "pong from Python 3.11", "count": _BRIDGE_STATE["count"]})
+
+        if action == "step":
+            _BRIDGE_STATE["count"] += 1
+            delta = msg.get("delta", 1)
+            _BRIDGE_STATE["count"] = _BRIDGE_STATE["count"] - 1 + delta
+            return json.dumps({"ok": True, "count": _BRIDGE_STATE["count"], "echo": msg.get("input", "")})
+
+        if action == "eval":
+            out = eval_expr(str(msg.get("code", "")))
+            return json.dumps({"ok": True, "output": out})
+
+        if action == "run_file" and work_dir:
+            target = os.path.join(work_dir, str(msg.get("file", "")))
+            if os.path.isfile(target):
+                return json.dumps({"ok": True, "output": run_script(target)})
+            return json.dumps({"ok": False, "error": f"File not found: {target}"})
+
+        return json.dumps({"ok": True, "received": msg})
+    except Exception as e:
+        return json.dumps({"ok": False, "error": str(e)})
+
+
 def run_sample() -> str:
-    return "Hello from Chaquopy Python 3.11!\nImport .py or .html/.htm games to run them inside app storage."
+    return "Hello from Chaquopy Python 3.11!\nUse ☰ → Add Starter Templates to generate Python, Multi-Layer Canvas, and Hybrid Bridge demos."

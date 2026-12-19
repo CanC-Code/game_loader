@@ -133,7 +133,7 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:gravity="center"
-                    android:text="No .py or .html games yet.\nOpen ☰ menu to import a file or set a games folder."
+                    android:text="No .py or .html games yet.\nOpen ☰ menu → Add Starter Templates to try demos."
                     android:textAlignment="center"
                     android:textColor="@color/text_secondary"
                     android:textSize="14sp"
@@ -157,6 +157,16 @@
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/btnStopRun"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="8dp"
+                        android:text="Stop"
+                        android:textColor="#FF6B6B"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
                         android:id="@+id/btnClearConsole"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -170,15 +180,54 @@
                 <TextView
                     android:id="@+id/outputView"
                     android:layout_width="match_parent"
-                    android:layout_height="150dp"
+                    android:layout_height="130dp"
                     android:layout_marginTop="4dp"
                     android:background="@color/console_bg"
                     android:fontFamily="monospace"
                     android:padding="12dp"
                     android:scrollbars="vertical"
-                    android:text="Ready. Select a game or tap ☰ → Run Sample."
+                    android:text="Ready. Select a game or tap ☰ → Add Starter Templates."
                     android:textColor="@color/accent_secondary"
                     android:textSize="12sp" />
+
+                <!-- Interactive Python REPL Input Bar -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <EditText
+                        android:id="@+id/consoleInput"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_card"
+                        android:fontFamily="monospace"
+                        android:hint=">>> Python expr (e.g. 2+2)"
+                        android:imeOptions="actionSend"
+                        android:inputType="textNoSuggestions"
+                        android:paddingHorizontal="10dp"
+                        android:singleLine="true"
+                        android:textColor="@color/text_primary"
+                        android:textColorHint="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnConsoleSend"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="6dp"
+                        android:backgroundTint="@color/accent_primary"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="14dp"
+                        android:text="Run"
+                        android:textColor="#FFFFFF"
+                        android:textSize="12sp" />
+                </LinearLayout>
             </LinearLayout>
 
             <!-- Edit Mode Container -->
@@ -246,7 +295,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Embedded WebView Runner Overlay (for .html/.htm/.js) -->
+        <!-- Embedded WebView Runner Overlay -->
         <FrameLayout
             android:id="@+id/webContainer"
             android:layout_width="match_parent"
