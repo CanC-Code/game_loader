@@ -257,6 +257,19 @@
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnReplLang"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="10dp"
+                        android:text="PY"
+                        android:textSize="11sp" />
+
                     <EditText
                         android:id="@+id/consoleInput"
                         android:layout_width="0dp"
@@ -311,7 +324,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:background="@drawable/bg_card"
-                        android:hint="script_name.py or game.html"
+                        android:hint="name.py, game.html, app.js, or script.lua"
                         android:padding="10dp"
                         android:singleLine="true"
                         android:textColor="@color/text_primary"
@@ -341,7 +354,7 @@
                     android:background="@color/console_bg"
                     android:fontFamily="monospace"
                     android:gravity="top|start"
-                    android:hint="# Write your Python or HTML/JS code here..."
+                    android:hint="// Write Python, HTML/JS, or Lua code here..."
                     android:inputType="textMultiLine|textNoSuggestions"
                     android:padding="12dp"
                     android:textColor="@color/text_primary"

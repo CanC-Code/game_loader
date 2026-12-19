@@ -117,6 +117,7 @@ class MainActivity : AppCompatActivity() {
     private val games = mutableListOf<GameEntry>()
     private val allGames = mutableListOf<GameEntry>()
     private var activeFilter: String = "ALL"
+    private var replLang: String = "PY"
     private val executor = Executors.newSingleThreadExecutor()
     private var currentTask: Future<*>? = null
     private var currentWebDir: String = ""
@@ -129,8 +130,19 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun send(jsonPayload: String) {
             executor.execute {
-                val py = Python.getInstance().getModule("runner")
-                val reply = py.callAttr("handle_bridge", jsonPayload, currentWebDir).toString()
+                val reply = try {
+                    val obj = JSONObject(jsonPayload)
+                    if (obj.optString("action") == "lua") {
+                        val code = obj.optString("code", "")
+                        val out = evalLua(code)
+                        JSONObject().put("ok", true).put("runtime", "lua").put("output", out).toString()
+                    } else {
+                        val py = Python.getInstance().getModule("runner")
+                        py.callAttr("handle_bridge", jsonPayload, currentWebDir).toString()
+                    }
+                } catch (e: Throwable) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "bridge error").toString()
+                }
                 val quoted = JSONObject.quote(reply)
                 runOnUiThread {
                     gameWebView.evaluateJavascript(
@@ -222,6 +234,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.btnStopRun).setOnClickListener {
             currentTask?.cancel(true)
             outputView.text = "${outputView.text}\n[Stopped]"
+        }
+        val btnReplLang = findViewById<MaterialButton>(R.id.btnReplLang)
+        btnReplLang.setOnClickListener {
+            replLang = if (replLang == "PY") "LUA" else "PY"
+            btnReplLang.text = replLang
+            consoleInput.hint = if (replLang == "PY") ">>> Python expr (e.g. 2+2)" else "lua> Lua code (e.g. print(2+2))"
         }
         findViewById<MaterialButton>(R.id.btnConsoleSend).setOnClickListener {
             runReplInput()
@@ -316,9 +334,15 @@ class MainActivity : AppCompatActivity() {
             val btn = MaterialButton(this).apply {
                 text = label
                 textSize = 12f
+                isAllCaps = false
                 minWidth = 0
                 minimumWidth = 0
-                setPadding(24, 0, 24, 0)
+                minHeight = 0
+                minimumHeight = 0
+                insetTop = 0
+                insetBottom = 0
+                cornerRadius = (8 * resources.displayMetrics.density).toInt()
+                setPadding(20, 0, 20, 0)
                 setOnClickListener {
                     val start = editCodeArea.selectionStart.coerceAtLeast(0)
                     val end = editCodeArea.selectionEnd.coerceAtLeast(0)
@@ -357,15 +381,39 @@ class MainActivity : AppCompatActivity() {
         refreshList()
     }
 
+    private fun evalLua(code: String): String {
+        return try {
+            val buf = ByteArrayOutputStream()
+            val ps = PrintStream(buf)
+            val globals = JsePlatform.standardGlobals()
+            globals.STDOUT = ps
+            globals.STDERR = ps
+            val chunk = globals.load(code)
+            val res = chunk.call()
+            ps.flush()
+            val printed = buf.toString("UTF-8")
+            when {
+                printed.isNotEmpty() -> printed
+                !res.isnil() -> res.tojstring()
+                else -> "(ok)"
+            }
+        } catch (e: Throwable) {
+            "Lua error: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
     private fun runReplInput() {
         val code = consoleInput.text.toString().trim()
         if (code.isEmpty()) return
         consoleInput.setText("")
         currentTask = executor.submit {
-            val py = Python.getInstance().getModule("runner")
-            val result = py.callAttr("eval_expr", code).toString()
-            runOnUiThread {
-                outputView.text = ">>> $code\n$result"
+            if (replLang == "LUA") {
+                val result = evalLua(code)
+                runOnUiThread { outputView.text = "lua> $code\n$result" }
+            } else {
+                val py = Python.getInstance().getModule("runner")
+                val result = py.callAttr("eval_expr", code).toString()
+                runOnUiThread { outputView.text = ">>> $code\n$result" }
             }
         }
     }
