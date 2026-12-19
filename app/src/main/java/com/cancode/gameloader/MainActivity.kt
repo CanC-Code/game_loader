@@ -231,6 +231,49 @@ class MainActivity : AppCompatActivity() {
             saveEditorScript(runAfter = true)
         }
 
+        findViewById<MaterialButton>(R.id.btnNewFile).setOnClickListener {
+            editFileName.setText("")
+            editCodeArea.setText("")
+            editFileName.requestFocus()
+        }
+
+        val symbolBar = findViewById<LinearLayout>(R.id.symbolBar)
+        val symbols = listOf(
+            "Tab" to "    ",
+            ":" to ":",
+            "(" to "(",
+            ")" to ")",
+            "[" to "[",
+            "]" to "]",
+            "{" to "{",
+            "}" to "}",
+            "\"" to "\"",
+            "'" to "'",
+            "#" to "#",
+            "=" to "=",
+            "<" to "<",
+            ">" to ">"
+        )
+        symbols.forEach { (label, insert) ->
+            val btn = MaterialButton(this).apply {
+                text = label
+                textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(24, 0, 24, 0)
+                setOnClickListener {
+                    val start = editCodeArea.selectionStart.coerceAtLeast(0)
+                    val end = editCodeArea.selectionEnd.coerceAtLeast(0)
+                    editCodeArea.text.replace(minOf(start, end), maxOf(start, end), insert)
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                (36 * resources.displayMetrics.density).toInt()
+            ).apply { marginEnd = 6 }
+            symbolBar.addView(btn, lp)
+        }
+
         findViewById<NavigationView>(R.id.navView).setNavigationItemSelectedListener { item ->
             drawerLayout.closeDrawer(GravityCompat.START)
             when (item.itemId) {
