@@ -22,4 +22,6 @@ target_compile_options(gameloader_native PRIVATE -Wno-everything -fPIC)
 
 find_library(log-lib log)
 find_library(m-lib m)
-target_link_libraries(gameloader_native ${log-lib} ${m-lib})
+find_library(android-lib android)
+find_library(jnigraphics-lib jnigraphics)
+target_link_libraries(gameloader_native ${log-lib} ${m-lib} ${android-lib} ${jnigraphics-lib})

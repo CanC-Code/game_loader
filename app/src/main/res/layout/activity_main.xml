@@ -609,6 +609,12 @@
             android:background="@color/bg_dark"
             android:visibility="gone">
 
+            <SurfaceView
+                android:id="@+id/nativeSurface"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
             <WebView
                 android:id="@+id/gameWebView"
                 android:layout_width="match_parent"
