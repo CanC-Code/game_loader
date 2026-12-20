@@ -73,6 +73,8 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeBlitClear(argb: Int): Boolean
     private external fun nativeDrawBatch(clearArgb: Int, rects: IntArray): Boolean
     private external fun nativeInspectGltf(path: String): String
+    private external fun nativeStartGlLoop(): Boolean
+    private external fun nativeStopGlLoop()
     internal fun runC(code: String): String = nativeRunC(code)
     external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
@@ -294,6 +296,15 @@ class MainActivity : AppCompatActivity() {
                                 nativeInspectGltf(target.absolutePath)
                             }
                         }
+                    } else if (obj.optString("action") == "gl_loop") {
+                        val enabled = obj.optBoolean("enabled", true)
+                        if (enabled) {
+                            val ok = nativeStartGlLoop()
+                            JSONObject().put("ok", ok).put("runtime", "gles3").put("running", ok).toString()
+                        } else {
+                            nativeStopGlLoop()
+                            JSONObject().put("ok", true).put("runtime", "gles3").put("running", false).toString()
+                        }
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)
@@ -409,6 +420,7 @@ class MainActivity : AppCompatActivity() {
                     nativeSetSurface(holder.surface)
                 }
                 override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                    nativeStopGlLoop()
                     nativeSetSurface(null)
                 }
             })

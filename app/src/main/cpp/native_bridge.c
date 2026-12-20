@@ -7,6 +7,10 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <android/native_window_jni.h>
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <math.h>
+#include <time.h>
 #include "picoc/picoc.h"
 
 static long g_native_ticks = 0;
@@ -281,4 +285,119 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     jstring res = (*env)->NewStringUTF(env, (buf && len > 0) ? buf : "(C exited with no output)");
     if (buf) free(buf);
     return res;
+}
+
+static volatile int g_gl_running = 0;
+static int g_gl_thread_active = 0;
+static pthread_t g_gl_thread;
+
+static void *gl_render_thread(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_win_mutex);
+    if (g_native_window == NULL) {
+        pthread_mutex_unlock(&g_win_mutex);
+        g_gl_running = 0;
+        return NULL;
+    }
+    ANativeWindow_acquire(g_native_window);
+    ANativeWindow *win = g_native_window;
+    pthread_mutex_unlock(&g_win_mutex);
+
+    EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL)) {
+        ANativeWindow_release(win);
+        g_gl_running = 0;
+        return NULL;
+    }
+
+    const EGLint config_attribs[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 16,
+        EGL_NONE
+    };
+    EGLConfig config;
+    EGLint num_configs = 0;
+    if (!eglChooseConfig(display, config_attribs, &config, 1, &num_configs) || num_configs < 1) {
+        eglTerminate(display);
+        ANativeWindow_release(win);
+        g_gl_running = 0;
+        return NULL;
+    }
+
+    EGLint format = 0;
+    eglGetConfigAttrib(display, config, EGL_NATIVE_VISUAL_ID, &format);
+    ANativeWindow_setBuffersGeometry(win, 0, 0, format);
+
+    EGLSurface surface = eglCreateWindowSurface(display, config, win, NULL);
+    const EGLint ctx_attribs[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+    EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, ctx_attribs);
+    if (surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
+        !eglMakeCurrent(display, surface, surface, context)) {
+        if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
+        if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
+        eglTerminate(display);
+        ANativeWindow_release(win);
+        g_gl_running = 0;
+        return NULL;
+    }
+
+    float t = 0.0f;
+    struct timespec ts = { 0, 16666667L }; /* ~60 Hz */
+    while (g_gl_running) {
+        EGLint w = 0, h = 0;
+        eglQuerySurface(display, surface, EGL_WIDTH, &w);
+        eglQuerySurface(display, surface, EGL_HEIGHT, &h);
+        if (w > 0 && h > 0) glViewport(0, 0, w, h);
+
+        float r = 0.04f + 0.06f * (0.5f + 0.5f * sinf(t));
+        float g = 0.06f + 0.14f * (0.5f + 0.5f * sinf(t + 2.094f));
+        float b = 0.10f + 0.20f * (0.5f + 0.5f * sinf(t + 4.188f));
+        glClearColor(r, g, b, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        eglSwapBuffers(display, surface);
+
+        t += 0.03f;
+        nanosleep(&ts, NULL);
+    }
+
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(display, context);
+    eglDestroySurface(display, surface);
+    eglTerminate(display);
+    ANativeWindow_release(win);
+    return NULL;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeStartGlLoop(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    if (g_gl_running) return JNI_TRUE;
+    pthread_mutex_lock(&g_win_mutex);
+    int has_win = (g_native_window != NULL);
+    pthread_mutex_unlock(&g_win_mutex);
+    if (!has_win) return JNI_FALSE;
+
+    g_gl_running = 1;
+    if (pthread_create(&g_gl_thread, NULL, gl_render_thread, NULL) == 0) {
+        g_gl_thread_active = 1;
+        return JNI_TRUE;
+    }
+    g_gl_running = 0;
+    return JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeStopGlLoop(JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+    if (!g_gl_running && !g_gl_thread_active) return;
+    g_gl_running = 0;
+    if (g_gl_thread_active) {
+        pthread_join(g_gl_thread, NULL);
+        g_gl_thread_active = 0;
+    }
 }
