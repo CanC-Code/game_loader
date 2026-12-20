@@ -127,7 +127,7 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
                     for (cf in cFiles) {
                         val out = try {
                             nativeCall("preflight:" + cf.name)
-                            nativeRunC(cf.readText())
+                            runC(cf.readText())
                         } catch (e: Throwable) {
                             "C err: ${e.message ?: e.javaClass.simpleName}"
                         }

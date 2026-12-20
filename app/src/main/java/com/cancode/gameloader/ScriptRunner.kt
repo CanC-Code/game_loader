@@ -129,7 +129,7 @@ internal fun MainActivity.runEntry(entry: GameEntry) {
         outputView.text = "Running ${entry.name} (C / PicoC)..."
         currentTask = executor.submit {
             val out = try {
-                nativeRunC(fileToRun.readText())
+                runC(fileToRun.readText())
             } catch (e: Throwable) {
                 "C error: ${e.message ?: e.javaClass.simpleName}"
             }

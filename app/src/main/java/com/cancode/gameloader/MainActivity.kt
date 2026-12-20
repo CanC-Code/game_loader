@@ -68,7 +68,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal external fun nativeRunC(code: String): String
+    private external fun nativeRunC(code: String): String
+    internal fun runC(code: String): String = nativeRunC(code)
     external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
 
