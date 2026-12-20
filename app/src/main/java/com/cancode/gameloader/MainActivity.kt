@@ -132,7 +132,7 @@ class MainActivity : AppCompatActivity() {
     internal val executor = Executors.newSingleThreadExecutor()
     internal var currentTask: Future<*>? = null
     internal var currentWebDir: String = ""
-    internal val supportedExts = setOf("py", "html", "htm", "js", "lua")
+    internal val supportedExts = setOf("py", "html", "htm", "js", "lua", "c", "h", "glb", "gltf", "obj", "mtl", "bin", "png", "jpg", "jpeg", "webp", "wav", "ogg", "mp3", "json")
 
     private val prefs by lazy { getSharedPreferences("game_loader_prefs", MODE_PRIVATE) }
     private val keyFolderUri = "custom_folder_uri"
@@ -242,6 +242,43 @@ class MainActivity : AppCompatActivity() {
                             .put("runtime", "native")
                             .put("rects", idx / 5)
                             .toString()
+                    } else if (obj.optString("action") == "asset_list") {
+                        if (currentWebDir.isBlank()) {
+                            JSONObject().put("ok", false).put("error", "no active cartridge").toString()
+                        } else {
+                            val baseDir = File(currentWebDir).canonicalFile
+                            val items = org.json.JSONArray()
+                            baseDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                                val rel = f.relativeTo(baseDir).path
+                                items.put(
+                                    JSONObject()
+                                        .put("path", rel)
+                                        .put("ext", f.extension.lowercase())
+                                        .put("size", f.length())
+                                )
+                            }
+                            JSONObject().put("ok", true).put("assets", items).toString()
+                        }
+                    } else if (obj.optString("action") == "asset_info") {
+                        val rel = obj.optString("path", "")
+                        if (currentWebDir.isBlank() || rel.isBlank()) {
+                            JSONObject().put("ok", false).put("error", "missing cartridge or path").toString()
+                        } else {
+                            val baseDir = File(currentWebDir).canonicalFile
+                            val basePrefix = baseDir.path + File.separator
+                            val target = File(baseDir, rel).canonicalFile
+                            if (!target.path.startsWith(basePrefix) || !target.exists() || !target.isFile) {
+                                JSONObject().put("ok", false).put("error", "asset not found or outside cartridge").toString()
+                            } else {
+                                JSONObject()
+                                    .put("ok", true)
+                                    .put("path", rel)
+                                    .put("abs_path", target.absolutePath)
+                                    .put("ext", target.extension.lowercase())
+                                    .put("size", target.length())
+                                    .toString()
+                            }
+                        }
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)
