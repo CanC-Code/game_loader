@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.TextWatcher
 import android.text.method.ScrollingMovementMethod
 import android.view.LayoutInflater
 import android.view.View
@@ -146,6 +148,9 @@ class MainActivity : AppCompatActivity() {
     private val allGames = mutableListOf<GameEntry>()
     private var activeFilter: String = "ALL"
     private var replLang: String = "PY"
+    private var editorLang: String = "py"
+    private val editorUndoStack = ArrayDeque<String>()
+    private var ignoreUndoPush = false
     private val executor = Executors.newSingleThreadExecutor()
     private var currentTask: Future<*>? = null
     private var currentWebDir: String = ""
@@ -415,47 +420,131 @@ class MainActivity : AppCompatActivity() {
         }
 
         val symbolBar = findViewById<LinearLayout>(R.id.symbolBar)
-        val symbols = listOf(
-            "Tab" to "    ",
-            ":" to ":",
-            "(" to "(",
-            ")" to ")",
-            "[" to "[",
-            "]" to "]",
-            "{" to "{",
-            "}" to "}",
-            "\"" to "\"",
-            "'" to "'",
-            "#" to "#",
-            "=" to "=",
-            "<" to "<",
-            ">" to ">"
+        val editorStatsText = findViewById<TextView>(R.id.editorStatsText)
+        val langButtons = mapOf(
+            "py" to findViewById<MaterialButton>(R.id.langPy),
+            "html" to findViewById<MaterialButton>(R.id.langHtml),
+            "js" to findViewById<MaterialButton>(R.id.langJs),
+            "lua" to findViewById<MaterialButton>(R.id.langLua)
         )
-        symbols.forEach { (label, insert) ->
-            val btn = MaterialButton(this).apply {
-                text = label
-                textSize = 12f
-                isAllCaps = false
-                minWidth = 0
-                minimumWidth = 0
-                minHeight = 0
-                minimumHeight = 0
-                insetTop = 0
-                insetBottom = 0
-                cornerRadius = (8 * resources.displayMetrics.density).toInt()
-                setPadding(20, 0, 20, 0)
-                setOnClickListener {
-                    val start = editCodeArea.selectionStart.coerceAtLeast(0)
-                    val end = editCodeArea.selectionEnd.coerceAtLeast(0)
-                    editCodeArea.text.replace(minOf(start, end), maxOf(start, end), insert)
+
+        fun rebuildSymbolBar(lang: String) {
+            symbolBar.removeAllViews()
+            val items = when (lang) {
+                "py" -> listOf(
+                    "Tab" to "    ", "def" to "def ", "print" to "print()", ":" to ":",
+                    "(" to "(", ")" to ")", "[" to "[", "]" to "]", "{" to "{", "}" to "}",
+                    "\"" to "\"", "'" to "'", "#" to "#", "=" to "="
+                )
+                "html" -> listOf(
+                    "Tab" to "  ", "<div>" to "<div></div>", "<script>" to "<script>\n\n</script>",
+                    "<canvas>" to "<canvas id=\"c\"></canvas>", "<style>" to "<style>\n\n</style>",
+                    "<" to "<", ">" to ">", "/" to "/", "=" to "=", "\"" to "\""
+                )
+                "js" -> listOf(
+                    "Tab" to "  ", "let" to "let ", "fn" to "function () {\n  \n}",
+                    "=>" to " => ", "log" to "console.log()", "(" to "(", ")" to ")",
+                    "{" to "{", "}" to "}", ";" to ";", "\"" to "\"", "=" to "="
+                )
+                "lua" -> listOf(
+                    "Tab" to "  ", "local" to "local ", "fn" to "function()\n  \nend",
+                    "then" to "then", "end" to "end", "print" to "print()",
+                    ".." to " .. ", "{" to "{", "}" to "}", "\"" to "\"", "=" to "="
+                )
+                else -> listOf("Tab" to "    ", "(" to "(", ")" to ")", "=" to "=")
+            }
+            items.forEach { (label, insert) ->
+                val btn = MaterialButton(this).apply {
+                    text = label
+                    textSize = 11f
+                    isAllCaps = false
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = 0
+                    minimumHeight = 0
+                    insetTop = 0
+                    insetBottom = 0
+                    cornerRadius = (8 * resources.displayMetrics.density).toInt()
+                    setPadding(18, 0, 18, 0)
+                    setOnClickListener {
+                        val start = editCodeArea.selectionStart.coerceAtLeast(0)
+                        val end = editCodeArea.selectionEnd.coerceAtLeast(0)
+                        editCodeArea.text.replace(minOf(start, end), maxOf(start, end), insert)
+                    }
+                }
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (34 * resources.displayMetrics.density).toInt()
+                ).apply { marginEnd = 6 }
+                symbolBar.addView(btn, lp)
+            }
+        }
+
+        fun updateEditorStats() {
+            val txt = editCodeArea.text?.toString() ?: ""
+            val lines = if (txt.isEmpty()) 1 else txt.count { it == '\n' } + 1
+            editorStatsText.text = "${editorLang.uppercase()} | $lines line${if (lines == 1) "" else "s"} | ${txt.length} chars"
+        }
+
+        fun setEditorLanguage(lang: String, renameExtension: Boolean) {
+            editorLang = lang
+            langButtons.forEach { (k, b) ->
+                b.setTextColor(getColor(if (k == lang) R.color.accent_secondary else R.color.text_secondary))
+            }
+            if (renameExtension) {
+                val cur = editFileName.text.toString().trim()
+                val base = if (cur.isEmpty()) "main" else cur.substringBeforeLast('.')
+                editFileName.setText("$base.$lang")
+            }
+            editCodeArea.hint = when (lang) {
+                "py" -> "# Python 3.11 script..."
+                "html" -> "<!-- HTML5 / Canvas / Hybrid App -->"
+                "js" -> "// JavaScript code..."
+                "lua" -> "-- Lua 5.2 script..."
+                else -> "// Code..."
+            }
+            rebuildSymbolBar(lang)
+            updateEditorStats()
+        }
+
+        langButtons.forEach { (lang, btn) ->
+            btn.setOnClickListener { setEditorLanguage(lang, renameExtension = true) }
+        }
+
+        editCodeArea.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+                if (!ignoreUndoPush && s != null) {
+                    val snap = s.toString()
+                    if (editorUndoStack.lastOrNull() != snap) {
+                        if (editorUndoStack.size >= 40) editorUndoStack.removeFirst()
+                        editorUndoStack.addLast(snap)
+                    }
                 }
             }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                (36 * resources.displayMetrics.density).toInt()
-            ).apply { marginEnd = 6 }
-            symbolBar.addView(btn, lp)
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                updateEditorStats()
+            }
+        })
+
+        findViewById<TextView>(R.id.btnEditorUndo).setOnClickListener {
+            if (editorUndoStack.isNotEmpty()) {
+                ignoreUndoPush = true
+                val prev = editorUndoStack.removeLast()
+                editCodeArea.setText(prev)
+                editCodeArea.setSelection(prev.length)
+                ignoreUndoPush = false
+            }
         }
+
+        findViewById<TextView>(R.id.btnEditorClear).setOnClickListener {
+            if (editCodeArea.text.isNotEmpty()) {
+                editorUndoStack.addLast(editCodeArea.text.toString())
+                editCodeArea.setText("")
+            }
+        }
+
+        setEditorLanguage("py", renameExtension = false)
 
         findViewById<NavigationView>(R.id.navView).setNavigationItemSelectedListener { item ->
             drawerLayout.closeDrawer(GravityCompat.START)
