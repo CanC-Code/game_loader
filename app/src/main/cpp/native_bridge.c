@@ -320,6 +320,65 @@ static char *g_gl_vert_src = NULL;
 static char *g_gl_frag_src = NULL;
 static volatile int g_gl_shader_dirty = 0;
 
+/* Dynamic GLB mesh upload state (mutex-guarded by g_gl_state_mutex) */
+static float *g_gl_mesh_verts = NULL;     /* interleaved pos(3) + norm(3) */
+static size_t g_gl_mesh_vert_count = 0;
+static uint16_t *g_gl_mesh_idx = NULL;
+static size_t g_gl_mesh_idx_count = 0;
+static volatile int g_gl_mesh_dirty = 0;
+
+/* Minimal JSON integer lookup: finds "key": <int> inside a slice */
+static int glb_find_int(const char *start, const char *end, const char *key, int *out) {
+    const char *p = start;
+    size_t klen = strlen(key);
+    while (p + klen + 2 < end) {
+        if (*p == '"' && strncmp(p + 1, key, klen) == 0 && p[klen + 1] == '"') {
+            p += klen + 2;
+            while (p < end && (*p == ' ' || *p == '\t' || *p == ':' )) p++;
+            if (p < end && ((*p >= '0' && *p <= '9') || *p == '-')) {
+                *out = (int)strtol(p, NULL, 10);
+                return 1;
+            }
+        }
+        p++;
+    }
+    return 0;
+}
+
+/* Locate the Nth {...} object inside a named JSON array (e.g. "accessors":[...]) */
+static int glb_array_obj(const char *json, const char *arr_name, int idx, const char **o_start, const char **o_end) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", arr_name);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    p = strchr(p, '[');
+    if (!p) return 0;
+    p++;
+    int cur = 0;
+    while (*p) {
+        if (*p == ']') return 0;
+        if (*p == '{') {
+            const char *s = p;
+            int depth = 1;
+            p++;
+            while (*p && depth > 0) {
+                if (*p == '{') depth++;
+                else if (*p == '}') depth--;
+                p++;
+            }
+            if (cur == idx) {
+                *o_start = s;
+                *o_end = p;
+                return 1;
+            }
+            cur++;
+            continue;
+        }
+        p++;
+    }
+    return 0;
+}
+
 static const char *DEFAULT_VERT_GLSL =
     "#version 300 es\n"
     "layout(location = 0) in vec3 a_pos;\n"
@@ -506,12 +565,32 @@ static void *gl_render_thread(void *arg) {
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
     glBindVertexArray(0);
 
+    GLsizei active_idx_count = 36;
     GLuint prog = link_program(DEFAULT_VERT_GLSL, DEFAULT_FRAG_GLSL);
     glEnable(GL_DEPTH_TEST);
 
     float t = 0.0f;
     struct timespec ts = { 0, 16666667L }; /* ~60 Hz */
     while (g_gl_running) {
+        if (g_gl_mesh_dirty) {
+            pthread_mutex_lock(&g_gl_state_mutex);
+            if (g_gl_mesh_verts && g_gl_mesh_idx && g_gl_mesh_vert_count > 0 && g_gl_mesh_idx_count > 0) {
+                glBindVertexArray(vao);
+                glBindBuffer(GL_ARRAY_BUFFER, vbo);
+                glBufferData(GL_ARRAY_BUFFER,
+                             (GLsizeiptr)(g_gl_mesh_vert_count * 6 * sizeof(float)),
+                             g_gl_mesh_verts, GL_DYNAMIC_DRAW);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+                             (GLsizeiptr)(g_gl_mesh_idx_count * sizeof(uint16_t)),
+                             g_gl_mesh_idx, GL_DYNAMIC_DRAW);
+                glBindVertexArray(0);
+                active_idx_count = (GLsizei)g_gl_mesh_idx_count;
+            }
+            g_gl_mesh_dirty = 0;
+            pthread_mutex_unlock(&g_gl_state_mutex);
+        }
+
         if (g_gl_shader_dirty) {
             pthread_mutex_lock(&g_gl_state_mutex);
             const char *vs = g_gl_vert_src ? g_gl_vert_src : DEFAULT_VERT_GLSL;
@@ -563,7 +642,7 @@ static void *gl_render_thread(void *arg) {
             if (u_res >= 0) glUniform2f(u_res, (float)w, (float)h);
 
             glBindVertexArray(vao);
-            glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, 0);
+            glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             glBindVertexArray(0);
         }
 
@@ -659,4 +738,134 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
     g_gl_scale = scale > 0.01f ? scale : 1.0f;
     g_gl_auto_spin = autoSpin ? 1 : 0;
     pthread_mutex_unlock(&g_gl_state_mutex);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeLoadGlMesh(
+    JNIEnv *env, jobject thiz, jstring jpath
+) {
+    (void)thiz;
+    if (!jpath) return JNI_FALSE;
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    FILE *fp = fopen(path, "rb");
+    (*env)->ReleaseStringUTFChars(env, jpath, path);
+    if (!fp) return JNI_FALSE;
+
+    uint32_t hdr[3] = {0, 0, 0};
+    if (fread(hdr, sizeof(uint32_t), 3, fp) != 3 || hdr[0] != 0x46546C67U || hdr[1] != 2) {
+        fclose(fp);
+        return JNI_FALSE;
+    }
+
+    char *json_buf = NULL;
+    uint32_t json_len = 0;
+    uint8_t *bin_buf = NULL;
+    uint32_t bin_len = 0;
+
+    while (!feof(fp)) {
+        uint32_t ch[2] = {0, 0};
+        if (fread(ch, sizeof(uint32_t), 2, fp) != 2) break;
+        uint32_t clen = ch[0], ctype = ch[1];
+        if (clen == 0 || clen > 16U * 1024U * 1024U) break;
+        if (ctype == 0x4E4F534AU) { /* JSON */
+            json_buf = (char *)malloc(clen + 1);
+            if (!json_buf || fread(json_buf, 1, clen, fp) != clen) { free(json_buf); json_buf = NULL; break; }
+            json_buf[clen] = '\0';
+            json_len = clen;
+        } else if (ctype == 0x004E4942U) { /* BIN */
+            bin_buf = (uint8_t *)malloc(clen);
+            if (!bin_buf || fread(bin_buf, 1, clen, fp) != clen) { free(bin_buf); bin_buf = NULL; break; }
+            bin_len = clen;
+        } else {
+            fseek(fp, (long)clen, SEEK_CUR);
+        }
+    }
+    fclose(fp);
+
+    if (!json_buf || !bin_buf || json_len == 0 || bin_len == 0) {
+        free(json_buf); free(bin_buf);
+        return JNI_FALSE;
+    }
+
+    const char *ps = NULL, *pe = NULL;
+    int pos_acc = -1, idx_acc = -1;
+    if (!glb_array_obj(json_buf, "primitives", 0, &ps, &pe)) {
+        /* Fallback: find first POSITION and indices anywhere in JSON */
+        glb_find_int(json_buf, json_buf + json_len, "POSITION", &pos_acc);
+        glb_find_int(json_buf, json_buf + json_len, "indices", &idx_acc);
+    } else {
+        glb_find_int(ps, pe, "POSITION", &pos_acc);
+        glb_find_int(ps, pe, "indices", &idx_acc);
+    }
+
+    const char *as = NULL, *ae = NULL, *bvs = NULL, *bve = NULL;
+    int pos_bv = -1, pos_cnt = 0, pos_off = 0, pos_len = 0;
+    int idx_bv = -1, idx_cnt = 0, idx_off = 0, idx_len = 0;
+
+    if (pos_acc < 0 || idx_acc < 0 ||
+        !glb_array_obj(json_buf, "accessors", pos_acc, &as, &ae) ||
+        !glb_find_int(as, ae, "bufferView", &pos_bv) ||
+        !glb_find_int(as, ae, "count", &pos_cnt) ||
+        !glb_array_obj(json_buf, "bufferViews", pos_bv, &bvs, &bve) ||
+        !glb_find_int(bvs, bve, "byteOffset", &pos_off) ||
+        !glb_find_int(bvs, bve, "byteLength", &pos_len) ||
+        !glb_array_obj(json_buf, "accessors", idx_acc, &as, &ae) ||
+        !glb_find_int(as, ae, "bufferView", &idx_bv) ||
+        !glb_find_int(as, ae, "count", &idx_cnt) ||
+        !glb_array_obj(json_buf, "bufferViews", idx_bv, &bvs, &bve) ||
+        !glb_find_int(bvs, bve, "byteOffset", &idx_off) ||
+        !glb_find_int(bvs, bve, "byteLength", &idx_len)) {
+        free(json_buf); free(bin_buf);
+        return JNI_FALSE;
+    }
+
+    if (pos_cnt <= 0 || idx_cnt <= 0 ||
+        (uint32_t)(pos_off + pos_cnt * 12) > bin_len ||
+        (uint32_t)(idx_off + idx_cnt * 2) > bin_len) {
+        free(json_buf); free(bin_buf);
+        return JNI_FALSE;
+    }
+
+    const float *raw_pos = (const float *)(bin_buf + pos_off);
+    const uint16_t *raw_idx = (const uint16_t *)(bin_buf + idx_off);
+
+    float *verts = (float *)calloc((size_t)pos_cnt * 6, sizeof(float));
+    uint16_t *indices = (uint16_t *)malloc((size_t)idx_cnt * sizeof(uint16_t));
+    if (!verts || !indices) {
+        free(verts); free(indices); free(json_buf); free(bin_buf);
+        return JNI_FALSE;
+    }
+
+    for (int i = 0; i < pos_cnt; i++) {
+        verts[i * 6 + 0] = raw_pos[i * 3 + 0];
+        verts[i * 6 + 1] = raw_pos[i * 3 + 1];
+        verts[i * 6 + 2] = raw_pos[i * 3 + 2];
+    }
+    memcpy(indices, raw_idx, (size_t)idx_cnt * sizeof(uint16_t));
+
+    /* Accumulate triangle normals for smooth shading */
+    for (int i = 0; i + 2 < idx_cnt; i += 3) {
+        uint16_t i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2];
+        if (i0 >= pos_cnt || i1 >= pos_cnt || i2 >= pos_cnt) continue;
+        float ax = verts[i1*6+0] - verts[i0*6+0], ay = verts[i1*6+1] - verts[i0*6+1], az = verts[i1*6+2] - verts[i0*6+2];
+        float bx = verts[i2*6+0] - verts[i0*6+0], by = verts[i2*6+1] - verts[i0*6+1], bz = verts[i2*6+2] - verts[i0*6+2];
+        float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        verts[i0*6+3] += nx; verts[i0*6+4] += ny; verts[i0*6+5] += nz;
+        verts[i1*6+3] += nx; verts[i1*6+4] += ny; verts[i1*6+5] += nz;
+        verts[i2*6+3] += nx; verts[i2*6+4] += ny; verts[i2*6+5] += nz;
+    }
+
+    free(json_buf);
+    free(bin_buf);
+
+    pthread_mutex_lock(&g_gl_state_mutex);
+    if (g_gl_mesh_verts) free(g_gl_mesh_verts);
+    if (g_gl_mesh_idx) free(g_gl_mesh_idx);
+    g_gl_mesh_verts = verts;
+    g_gl_mesh_vert_count = (size_t)pos_cnt;
+    g_gl_mesh_idx = indices;
+    g_gl_mesh_idx_count = (size_t)idx_cnt;
+    g_gl_mesh_dirty = 1;
+    pthread_mutex_unlock(&g_gl_state_mutex);
+    return JNI_TRUE;
 }

@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeStopGlLoop()
     private external fun nativeGetSurfaceSize(): String
     private external fun nativeSetGlShader(vert: String?, frag: String?): Boolean
+    private external fun nativeLoadGlMesh(path: String): Boolean
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
@@ -288,6 +289,16 @@ class MainActivity : AppCompatActivity() {
                                     .put("size", target.length())
                                     .toString()
                             }
+                        }
+                    } else if (obj.optString("action") == "gl_mesh") {
+                        val rel = obj.optString("path", "").trim()
+                        val target = File(currentGameDir ?: filesDir, rel).canonicalFile
+                        val root = (currentGameDir ?: filesDir).canonicalFile
+                        if (rel.isEmpty() || !target.path.startsWith(root.path + File.separator) || !target.isFile) {
+                            JSONObject().put("ok", false).put("error", "invalid mesh path").toString()
+                        } else {
+                            val ok = nativeLoadGlMesh(target.absolutePath)
+                            JSONObject().put("ok", ok).put("runtime", "gles3").put("mesh", rel).toString()
                         }
                     } else if (obj.optString("action") == "gltf_inspect") {
                         val rel = obj.optString("path", "")
