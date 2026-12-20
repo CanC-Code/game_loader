@@ -1,0 +1,132 @@
+package com.cancode.gameloader
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.widget.ImageView
+import android.graphics.BitmapFactory
+import java.util.concurrent.ConcurrentHashMap
+import android.text.style.ForegroundColorSpan
+import android.view.HapticFeedbackConstants
+import android.content.pm.ActivityInfo
+import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.Spannable
+import android.text.TextWatcher
+import android.text.style.BackgroundColorSpan
+import android.text.method.ScrollingMovementMethod
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.view.MotionEvent
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.GravityCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.documentfile.provider.DocumentFile
+import androidx.drawerlayout.widget.DrawerLayout
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.navigation.NavigationView
+import org.json.JSONObject
+import org.luaj.vm2.lib.jse.JsePlatform
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
+import android.media.MediaPlayer
+import java.io.PrintStream
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+
+internal fun MainActivity.importZipCartridge(uri: Uri) {
+    val rawName = resolveFileName(uri)?.substringBeforeLast('.') ?: "cart_${System.currentTimeMillis()}"
+    val destDir = File(internalGamesDir, rawName).apply { mkdirs() }
+    var count = 0
+    try {
+        contentResolver.openInputStream(uri)?.use { input ->
+            ZipInputStream(input).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val outFile = File(destDir, entry.name)
+                    if (outFile.canonicalPath.startsWith(destDir.canonicalPath)) {
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            outFile.outputStream().use { out -> zis.copyTo(out) }
+                            count++
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        outputView.text = "Imported cartridge '$rawName' ($count files)"
+    } catch (e: Throwable) {
+        outputView.text = "ZIP import error: ${e.message}"
+    }
+    refreshList()
+}
+
+internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
+    val mf = File(dir, "manifest.json")
+    if (!mf.exists()) return false
+    return try {
+        val obj = JSONObject(mf.readText())
+        when (obj.optString("orientation", "").lowercase()) {
+            "landscape" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "portrait" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        val entry = File(dir, obj.optString("entry", "index.html"))
+        if (entry.exists()) {
+            outputView.text = "Loaded cartridge '${obj.optString("name", dir.name)}' → ${entry.name}"
+            true
+        } else {
+            false
+        }
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+
+internal fun MainActivity.exportGamesAsZip() {
+    val stamp = System.currentTimeMillis()
+    val outFile = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "game_loader_export_$stamp.zip")
+    var count = 0
+    try {
+        ZipOutputStream(outFile.outputStream().buffered()).use { zos ->
+            internalGamesDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                val rel = f.relativeTo(internalGamesDir).path
+                zos.putNextEntry(ZipEntry(rel))
+                f.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+                count++
+            }
+        }
+        outputView.text = "Exported $count files → ${outFile.absolutePath}"
+    } catch (e: Throwable) {
+        outputView.text = "ZIP export error: ${e.message}"
+    }
+}
+

@@ -1121,58 +1121,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun importZipCartridge(uri: Uri) {
-        val rawName = resolveFileName(uri)?.substringBeforeLast('.') ?: "cart_${System.currentTimeMillis()}"
-        val destDir = File(internalGamesDir, rawName).apply { mkdirs() }
-        var count = 0
-        try {
-            contentResolver.openInputStream(uri)?.use { input ->
-                ZipInputStream(input).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val outFile = File(destDir, entry.name)
-                        if (outFile.canonicalPath.startsWith(destDir.canonicalPath)) {
-                            if (entry.isDirectory) {
-                                outFile.mkdirs()
-                            } else {
-                                outFile.parentFile?.mkdirs()
-                                outFile.outputStream().use { out -> zis.copyTo(out) }
-                                count++
-                            }
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
-                    }
-                }
-            }
-            outputView.text = "Imported cartridge '$rawName' ($count files)"
-        } catch (e: Throwable) {
-            outputView.text = "ZIP import error: ${e.message}"
-        }
-        refreshList()
-    }
-
-    private fun launchCartridgeManifest(dir: File): Boolean {
-        val mf = File(dir, "manifest.json")
-        if (!mf.exists()) return false
-        return try {
-            val obj = JSONObject(mf.readText())
-            when (obj.optString("orientation", "").lowercase()) {
-                "landscape" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                "portrait" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            }
-            val entry = File(dir, obj.optString("entry", "index.html"))
-            if (entry.exists()) {
-                outputView.text = "Loaded cartridge '${obj.optString("name", dir.name)}' → ${entry.name}"
-                true
-            } else {
-                false
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
     @Suppress("unused")
     internal fun refreshEditorFileTabs() {
         val bar = findViewById<LinearLayout>(R.id.editorFileTabs) ?: return
@@ -1202,26 +1150,6 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = 6 }
             bar.addView(tab, lp)
-        }
-    }
-
-    private fun exportGamesAsZip() {
-        val stamp = System.currentTimeMillis()
-        val outFile = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "game_loader_export_$stamp.zip")
-        var count = 0
-        try {
-            ZipOutputStream(outFile.outputStream().buffered()).use { zos ->
-                internalGamesDir.walkTopDown().filter { it.isFile }.forEach { f ->
-                    val rel = f.relativeTo(internalGamesDir).path
-                    zos.putNextEntry(ZipEntry(rel))
-                    f.inputStream().use { it.copyTo(zos) }
-                    zos.closeEntry()
-                    count++
-                }
-            }
-            outputView.text = "Exported $count files → ${outFile.absolutePath}"
-        } catch (e: Throwable) {
-            outputView.text = "ZIP export error: ${e.message}"
         }
     }
 
