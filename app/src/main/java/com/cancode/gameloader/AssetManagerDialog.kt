@@ -158,5 +158,3 @@ internal fun MainActivity.showAssetsDialog() {
         .setNegativeButton("Close", null)
         .show()
 }
-
-@Suppress("unused")

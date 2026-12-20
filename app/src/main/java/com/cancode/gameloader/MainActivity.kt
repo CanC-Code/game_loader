@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity() {
     private var isAutoIndenting = false
     private var lastDiagLine: Int = 1
     private val sharedKv = ConcurrentHashMap<String, String>()
-    private var previewPlayer: MediaPlayer? = null
+    internal var previewPlayer: MediaPlayer? = null
     internal val expandedDirs = mutableSetOf<String>()
     internal var currentEditingFile: File? = null
     private var activeSearchQuery: String = "" 
