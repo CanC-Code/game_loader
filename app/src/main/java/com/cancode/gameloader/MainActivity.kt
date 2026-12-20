@@ -185,6 +185,30 @@ class MainActivity : AppCompatActivity() {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)
                         JSONObject().put("ok", true).put("runtime", "lua").put("output", out).toString()
+                    } else if (obj.optString("action") == "scene") {
+                        val sceneName = obj.optString("name", "")
+                        val scenesJson = sharedKv["cartridge_scenes"]
+                        if (currentWebDir.isBlank() || scenesJson.isNullOrBlank()) {
+                            JSONObject().put("ok", false).put("error", "no active cartridge scenes").toString()
+                        } else {
+                            val scenesObj = JSONObject(scenesJson)
+                            val rel = scenesObj.optString(sceneName, "")
+                            if (rel.isBlank()) {
+                                JSONObject().put("ok", false).put("error", "unknown scene: $sceneName").toString()
+                            } else {
+                                val baseDir = File(currentWebDir).canonicalFile
+                                val basePrefix = baseDir.path + File.separator
+                                val target = File(baseDir, rel).canonicalFile
+                                if (!target.path.startsWith(basePrefix) || !target.exists() || !target.isFile) {
+                                    JSONObject().put("ok", false).put("error", "scene file missing or outside cartridge").toString()
+                                } else {
+                                    runOnUiThread {
+                                        gameWebView.loadUrl("file://${target.absolutePath}")
+                                    }
+                                    JSONObject().put("ok", true).put("scene", sceneName).put("file", rel).toString()
+                                }
+                            }
+                        }
                     } else {
                         val py = Python.getInstance().getModule("runner")
                         py.callAttr("handle_bridge", jsonPayload, currentWebDir).toString()
