@@ -215,6 +215,12 @@ class MainActivity : AppCompatActivity() {
             importZipCartridge(uri)
         }
 
+    internal val exportZipLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+            uri ?: return@registerForActivityResult
+            exportGamesAsZipToUri(uri)
+        }
+
     private val importLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             uri ?: return@registerForActivityResult

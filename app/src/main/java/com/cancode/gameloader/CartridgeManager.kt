@@ -67,7 +67,7 @@ internal fun MainActivity.importZipCartridge(uri: Uri) {
                 var entry = zis.nextEntry
                 while (entry != null) {
                     val outFile = File(destDir, entry.name)
-                    if (outFile.canonicalPath.startsWith(destDir.canonicalPath)) {
+                    if (outFile.canonicalPath.startsWith(destDir.canonicalPath + File.separator)) {
                         if (entry.isDirectory) {
                             outFile.mkdirs()
                         } else {
@@ -173,20 +173,39 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
 
 
 internal fun MainActivity.exportGamesAsZip() {
-    val stamp = System.currentTimeMillis()
-    val outFile = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "game_loader_export_$stamp.zip")
+    val input = android.widget.EditText(this).apply {
+        setText("game_loader_export_${System.currentTimeMillis()}.zip")
+        hint = "export_name.zip"
+    }
+    android.app.AlertDialog.Builder(this)
+        .setTitle("Export Games Bundle (.zip)")
+        .setView(input)
+        .setPositiveButton("Choose Folder") { _, _ ->
+            var name = input.text.toString().trim().ifEmpty { "game_loader_export.zip" }
+            if (!name.lowercase().endsWith(".zip")) name += ".zip"
+            exportZipLauncher.launch(name)
+        }
+        .setNegativeButton("Cancel", null)
+        .show()
+}
+
+internal fun MainActivity.exportGamesAsZipToUri(uri: Uri) {
     var count = 0
     try {
-        ZipOutputStream(outFile.outputStream().buffered()).use { zos ->
-            internalGamesDir.walkTopDown().filter { it.isFile }.forEach { f ->
-                val rel = f.relativeTo(internalGamesDir).path
-                zos.putNextEntry(ZipEntry(rel))
-                f.inputStream().use { it.copyTo(zos) }
-                zos.closeEntry()
-                count++
+        val os = contentResolver.openOutputStream(uri)
+            ?: throw IllegalStateException("Could not open output stream")
+        os.use { rawOut ->
+            ZipOutputStream(rawOut.buffered()).use { zos ->
+                internalGamesDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val rel = f.relativeTo(internalGamesDir).path
+                    zos.putNextEntry(ZipEntry(rel))
+                    f.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                    count++
+                }
             }
         }
-        outputView.text = "Exported $count files → ${outFile.absolutePath}"
+        outputView.text = "Exported $count files → ${resolveFileName(uri) ?: uri.lastPathSegment ?: "export.zip"}"
     } catch (e: Throwable) {
         outputView.text = "ZIP export error: ${e.message}"
     }
