@@ -6,7 +6,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.Editable
+import android.text.Spannable
 import android.text.TextWatcher
+import android.text.style.BackgroundColorSpan
 import android.text.method.ScrollingMovementMethod
 import android.view.LayoutInflater
 import android.view.View
@@ -151,6 +153,7 @@ class MainActivity : AppCompatActivity() {
     private var editorLang: String = "py"
     private val editorUndoStack = ArrayDeque<String>()
     private var ignoreUndoPush = false
+    private var isAutoIndenting = false
     private var lastDiagLine: Int = 1
     private val validateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var validateRunnable: Runnable? = null
@@ -524,7 +527,27 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (isAutoIndenting || s == null || count != 1 || s[start] != '\n') return
+                val textBefore = s.subSequence(0, start).toString()
+                val prevLineStart = textBefore.lastIndexOf('\n') + 1
+                val prevLine = textBefore.substring(prevLineStart)
+                val baseIndent = prevLine.takeWhile { it == ' ' || it == '\t' }
+                val trimmed = prevLine.trimEnd()
+                val shouldIndent = when (editorLang) {
+                    "py" -> trimmed.endsWith(":")
+                    "js" -> trimmed.endsWith("{")
+                    "lua" -> trimmed.endsWith("then") || trimmed.endsWith("do") || trimmed.startsWith("function")
+                    else -> false
+                }
+                val extra = if (shouldIndent) (if (editorLang == "py") "    " else "  ") else ""
+                val insertIndent = baseIndent + extra
+                if (insertIndent.isNotEmpty()) {
+                    isAutoIndenting = true
+                    editCodeArea.text.insert(start + 1, insertIndent)
+                    isAutoIndenting = false
+                }
+            }
             override fun afterTextChanged(s: Editable?) {
                 updateEditorStats()
                 validateRunnable?.let { validateHandler.removeCallbacks(it) }
@@ -536,12 +559,33 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             val diag = findViewById<TextView>(R.id.editorDiagText)
                             lastDiagLine = line
+                            val editable = editCodeArea.text
+                            if (editable != null) {
+                                editable.getSpans(0, editable.length, BackgroundColorSpan::class.java)
+                                    .forEach { editable.removeSpan(it) }
+                            }
                             if (ok) {
                                 diag.text = "✓ $msg"
                                 diag.setTextColor(android.graphics.Color.parseColor("#00d4aa"))
                             } else {
                                 diag.text = "✗ L$line: $msg  (tap to jump)"
                                 diag.setTextColor(android.graphics.Color.parseColor("#ff6b6b"))
+                                if (editable != null) {
+                                    val full = editable.toString()
+                                    val lines = full.split('\n')
+                                    val targetIdx = (line - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+                                    var lStart = 0
+                                    for (i in 0 until targetIdx) lStart += lines[i].length + 1
+                                    val lEnd = (lStart + (lines.getOrNull(targetIdx)?.length ?: 0)).coerceIn(lStart, editable.length)
+                                    if (lEnd > lStart) {
+                                        editable.setSpan(
+                                            BackgroundColorSpan(android.graphics.Color.parseColor("#44ff4d4d")),
+                                            lStart,
+                                            lEnd,
+                                            Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
