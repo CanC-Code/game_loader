@@ -86,15 +86,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerLayout: DrawerLayout
     private lateinit var topBar: LinearLayout
     private lateinit var folderBanner: LinearLayout
-    private lateinit var folderPathText: TextView
+    internal lateinit var folderPathText: TextView
     internal lateinit var schedulerStatusText: TextView
     internal lateinit var scheduler: TaskScheduler
     internal lateinit var playContainer: LinearLayout
     internal lateinit var editContainer: LinearLayout
     internal lateinit var webContainer: FrameLayout
     internal lateinit var gameWebView: WebView
-    private lateinit var gameRecycler: RecyclerView
-    private lateinit var emptyView: TextView
+    internal lateinit var gameRecycler: RecyclerView
+    internal lateinit var emptyView: TextView
     internal lateinit var outputView: TextView
     internal lateinit var consoleInput: EditText
     internal lateinit var editFileName: EditText
@@ -105,12 +105,12 @@ class MainActivity : AppCompatActivity() {
 
     internal lateinit var internalGamesDir: File
     internal lateinit var cacheRunDir: File
-    private lateinit var adapter: GameAdapter
-    private val games = mutableListOf<GameEntry>()
-    private val allGames = mutableListOf<GameEntry>()
-    private var activeFilter: String = "ALL"
+    internal lateinit var adapter: GameAdapter
+    internal val games = mutableListOf<GameEntry>()
+    internal val allGames = mutableListOf<GameEntry>()
+    internal var activeFilter: String = "ALL"
     internal var replLang: String = "PY"
-    private var applyEditorLang: ((String, Boolean) -> Unit)? = null
+    internal var applyEditorLang: ((String, Boolean) -> Unit)? = null
     internal var editorLang: String = "py"
     private val editorUndoStack = ArrayDeque<String>()
     private val editorRedoStack = ArrayDeque<String>()
@@ -121,7 +121,7 @@ class MainActivity : AppCompatActivity() {
     internal var previewPlayer: MediaPlayer? = null
     internal val expandedDirs = mutableSetOf<String>()
     internal var currentEditingFile: File? = null
-    private var activeSearchQuery: String = "" 
+    internal var activeSearchQuery: String = "" 
     private val validateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var validateRunnable: Runnable? = null
     internal val executor = Executors.newSingleThreadExecutor()
@@ -750,169 +750,6 @@ class MainActivity : AppCompatActivity() {
     internal fun getSavedFolderUri(): Uri? {
         val raw = prefs.getString(keyFolderUri, null) ?: return null
         return Uri.parse(raw)
-    }
-
-    internal fun refreshList() {
-        games.clear()
-        val folderUri = getSavedFolderUri()
-        if (folderUri != null) {
-            val tree = DocumentFile.fromTreeUri(this, folderUri)
-            if (tree != null && tree.canRead()) {
-                folderPathText.text = "Folder: ${tree.name ?: "Custom Folder"}"
-                tree.listFiles()
-                    .filter { doc ->
-                        val ext = doc.name?.substringAfterLast('.', "")?.lowercase() ?: ""
-                        doc.isFile && ext in supportedExts
-                    }
-                    .sortedBy { it.name?.lowercase() }
-                    .forEach { doc ->
-                        games.add(GameEntry(doc.name ?: "script.py", null, doc.uri))
-                    }
-            } else {
-                folderPathText.text = "Folder: Internal (/games)"
-                loadInternalGames()
-            }
-        } else {
-            folderPathText.text = "Folder: Internal (/games)"
-            loadInternalGames()
-        }
-
-        allGames.clear()
-        allGames.addAll(games)
-        applyFilter()
-    }
-
-    private fun applyFilter() {
-        games.clear()
-        val byType = when (activeFilter) {
-            "PY" -> allGames.filter { it.badge == "PY" }
-            "WEB" -> allGames.filter { it.isWeb }
-            "LUA" -> allGames.filter { it.isLua }
-            else -> allGames
-        }
-        val filtered = if (activeSearchQuery.isBlank()) byType else {
-            byType.filter { it.name.lowercase().contains(activeSearchQuery) }
-        }
-        games.addAll(filtered)
-        adapter.notifyDataSetChanged()
-        emptyView.visibility = if (games.isEmpty()) View.VISIBLE else View.GONE
-        gameRecycler.visibility = if (games.isEmpty()) View.GONE else View.VISIBLE
-    }
-
-    private fun loadInternalGames() {
-        // 1. Detect project subfolders containing manifest.json
-        internalGamesDir.listFiles()
-            ?.filter { it.isDirectory }
-            ?.sortedBy { it.name.lowercase() }
-            ?.forEach { dir ->
-                val manifest = File(dir, "manifest.json")
-                if (manifest.exists()) {
-                    try {
-                        val json = org.json.JSONObject(manifest.readText())
-                        val entryName = json.optString("entry", "index.html")
-                        val entryFile = File(dir, entryName)
-                        if (entryFile.exists()) {
-                            val title = json.optString("name", dir.name)
-                            games.add(GameEntry("$title [PROJ]", entryFile, null))
-                        }
-                    } catch (_: Throwable) {}
-                }
-            }
-
-        // 2. Load top-level standalone scripts via Python runner
-        val py = Python.getInstance().getModule("runner")
-        py.callAttr("list_games", internalGamesDir.absolutePath)
-            .asList()
-            .map { it.toString() }
-            .forEach { name ->
-                games.add(GameEntry(name, File(internalGamesDir, name), null))
-            }
-    }
-
-    private fun openInEditor(entry: GameEntry) {
-        val content = when {
-            entry.localFile != null -> entry.localFile.readText()
-            entry.safUri != null -> contentResolver.openInputStream(entry.safUri)
-                ?.bufferedReader()?.use { it.readText() } ?: ""
-            else -> ""
-        }
-        editFileName.setText(entry.name)
-        editCodeArea.setText(content)
-        setMode(editMode = true)
-    }
-
-    private fun confirmDelete(entry: GameEntry) {
-        AlertDialog.Builder(this)
-            .setTitle("Delete ${entry.name}?")
-            .setMessage("This will remove the file from your active games folder.")
-            .setPositiveButton("Delete") { _, _ ->
-                if (entry.localFile != null) {
-                    entry.localFile.delete()
-                } else if (entry.safUri != null) {
-                    DocumentFile.fromSingleUri(this, entry.safUri)?.delete()
-                }
-                outputView.text = "Deleted: ${entry.name}"
-                refreshList()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun importScript(uri: Uri) {
-        val name = resolveFileName(uri) ?: "game_${System.currentTimeMillis()}.py"
-        val destName = if (name.substringAfterLast('.', "").lowercase() in supportedExts) name else "$name.py"
-        val dest = File(internalGamesDir, destName)
-        contentResolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
-        }
-        outputView.text = "Imported: $destName"
-        refreshList()
-    }
-
-    internal fun resolveFileName(uri: Uri): String? {
-        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) return cursor.getString(idx)
-        }
-        return null
-    }
-
-    override fun onDestroy() {
-        scheduler.shutdown()
-        executor.shutdownNow()
-        super.onDestroy()
-    }
-
-    @Suppress("unused")
-    internal fun refreshEditorFileTabs() {
-        val bar = findViewById<LinearLayout>(R.id.editorFileTabs) ?: return
-        bar.removeAllViews()
-        val files = internalGamesDir.listFiles()
-            ?.filter { it.isFile && it.extension.lowercase() in setOf("py", "html", "js", "lua", "json", "txt", "c", "h") }
-            ?.sortedBy { it.name } ?: emptyList()
-        if (files.isEmpty()) return
-        files.forEach { file ->
-            val tab = TextView(this).apply {
-                text = file.name
-                textSize = 11f
-                setPadding(24, 10, 24, 10)
-                setTextColor(android.graphics.Color.parseColor("#e2e8f0"))
-                setBackgroundColor(android.graphics.Color.parseColor("#1e2235"))
-                setOnClickListener {
-                    editFileName.setText(file.name)
-                    editCodeArea.setText(file.readText())
-                    val ext = file.extension.lowercase()
-                    if (ext in setOf("py", "html", "js", "lua")) {
-                        applyEditorLang?.invoke(ext, false) ?: run { editorLang = ext }
-                    }
-                }
-            }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = 6 }
-            bar.addView(tab, lp)
-        }
     }
 
 }
