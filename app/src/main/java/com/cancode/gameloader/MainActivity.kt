@@ -533,8 +533,7 @@ class MainActivity : AppCompatActivity() {
             val txt = editCodeArea.text?.toString() ?: ""
             val lines = if (txt.isEmpty()) 1 else txt.count { it == '\n' } + 1
             editorStatsText.text = "${editorLang.uppercase()} | $lines line${if (lines == 1) "" else "s"} | ${txt.length} chars"
-            val gutter = findViewById<TextView>(R.id.editorLineNumbers)
-            gutter.text = (1..lines).joinToString("\n")
+            // Line numbers now rendered directly inside LinedCodeEditText
         }
 
         fun setEditorLanguage(lang: String, renameExtension: Boolean) {
@@ -647,6 +646,17 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        findViewById<TextView>(R.id.btnEditorWrap)?.let { wrapBtn ->
+            wrapBtn.setOnClickListener {
+                val editor = editCodeArea as? LinedCodeEditText
+                if (editor != null) {
+                    editor.wrapLines = !editor.wrapLines
+                    wrapBtn.text = if (editor.wrapLines) "Wrap: ON" else "Wrap: OFF"
+                    wrapBtn.setTextColor(android.graphics.Color.parseColor(if (editor.wrapLines) "#00d4aa" else "#94a3b8"))
+                }
+            }
+        }
+
         findViewById<TextView>(R.id.btnEditorTemplate).setOnClickListener {
             val tpl = when (editorLang) {
                 "py" -> "def main():\n    print(\"Hello from Python 3.11!\")\n\nif __name__ == \"__main__\":\n    main()\n"
@@ -713,9 +723,7 @@ class MainActivity : AppCompatActivity() {
             imm.showSoftInput(editCodeArea, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
         }
 
-        editCodeArea.setOnScrollChangeListener { _, _, scrollY, _, _ ->
-            findViewById<TextView>(R.id.editorLineNumbers).scrollTo(0, scrollY)
-        }
+        // Scroll & line sync handled natively by LinedCodeEditText
 
         findViewById<EditText>(R.id.librarySearchInput)?.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
