@@ -76,6 +76,12 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeStartGlLoop(): Boolean
     private external fun nativeStopGlLoop()
     private external fun nativeGetSurfaceSize(): String
+    private external fun nativeSetGlShader(vert: String?, frag: String?): Boolean
+    private external fun nativeSetGlState(
+        camX: Float, camY: Float, camZ: Float,
+        rotX: Float, rotY: Float, rotZ: Float,
+        scale: Float, autoSpin: Boolean
+    )
     internal fun runC(code: String): String = nativeRunC(code)
     external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
@@ -308,6 +314,23 @@ class MainActivity : AppCompatActivity() {
                         }
                     } else if (obj.optString("action") == "native_size") {
                         nativeGetSurfaceSize()
+                    } else if (obj.optString("action") == "gl_shader") {
+                        val vs = obj.optString("vert", "").ifBlank { null }
+                        val fs = obj.optString("frag", "").ifBlank { null }
+                        val ok = nativeSetGlShader(vs, fs)
+                        JSONObject().put("ok", ok).put("runtime", "gles3").put("shader", "queued").toString()
+                    } else if (obj.optString("action") == "gl_state") {
+                        nativeSetGlState(
+                            obj.optDouble("camX", 0.0).toFloat(),
+                            obj.optDouble("camY", 0.0).toFloat(),
+                            obj.optDouble("camZ", 4.0).toFloat(),
+                            obj.optDouble("rotX", 0.4).toFloat(),
+                            obj.optDouble("rotY", 0.0).toFloat(),
+                            obj.optDouble("rotZ", 0.0).toFloat(),
+                            obj.optDouble("scale", 1.0).toFloat(),
+                            obj.optBoolean("autoSpin", true)
+                        )
+                        JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)

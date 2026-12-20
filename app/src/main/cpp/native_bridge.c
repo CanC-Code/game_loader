@@ -311,6 +311,118 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
 static int g_gl_thread_active = 0;
 static pthread_t g_gl_thread;
 
+static pthread_mutex_t g_gl_state_mutex = PTHREAD_MUTEX_INITIALIZER;
+static float g_gl_cam[3] = { 0.0f, 0.0f, 4.0f };
+static float g_gl_rot[3] = { 0.4f, 0.0f, 0.0f };
+static float g_gl_scale = 1.0f;
+static int g_gl_auto_spin = 1;
+static char *g_gl_vert_src = NULL;
+static char *g_gl_frag_src = NULL;
+static volatile int g_gl_shader_dirty = 0;
+
+static const char *DEFAULT_VERT_GLSL =
+    "#version 300 es\n"
+    "layout(location = 0) in vec3 a_pos;\n"
+    "layout(location = 1) in vec3 a_norm;\n"
+    "uniform mat4 u_mvp;\n"
+    "uniform float u_time;\n"
+    "out vec3 v_norm;\n"
+    "out vec3 v_pos;\n"
+    "void main() {\n"
+    "    v_norm = a_norm;\n"
+    "    v_pos = a_pos;\n"
+    "    gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
+    "}\n";
+
+static const char *DEFAULT_FRAG_GLSL =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec3 v_norm;\n"
+    "in vec3 v_pos;\n"
+    "uniform float u_time;\n"
+    "uniform vec2 u_res;\n"
+    "out vec4 fragColor;\n"
+    "void main() {\n"
+    "    vec3 n = normalize(v_norm);\n"
+    "    vec3 lightDir = normalize(vec3(0.6, 0.8, 1.0));\n"
+    "    float diff = max(dot(n, lightDir), 0.15);\n"
+    "    vec3 base = mix(vec3(0.0, 0.83, 0.67), vec3(0.22, 0.74, 0.97), 0.5 + 0.5 * sin(u_time + v_pos.y * 2.0));\n"
+    "    fragColor = vec4(base * diff, 1.0);\n"
+    "}\n";
+
+static GLuint compile_shader(GLenum type, const char *src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) { glDeleteShader(s); return 0; }
+    return s;
+}
+
+static GLuint link_program(const char *vs_src, const char *fs_src) {
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
+    if (!vs) return 0;
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
+    if (!fs) { glDeleteShader(vs); return 0; }
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) { glDeleteProgram(prog); return 0; }
+    return prog;
+}
+
+static void mat4_identity(float *m) {
+    memset(m, 0, 16 * sizeof(float));
+    m[0] = m[5] = m[10] = m[15] = 1.0f;
+}
+
+static void mat4_mul(float *out, const float *a, const float *b) {
+    float r[16];
+    for (int c = 0; c < 4; c++) {
+        for (int row = 0; row < 4; row++) {
+            r[c * 4 + row] =
+                a[0 * 4 + row] * b[c * 4 + 0] +
+                a[1 * 4 + row] * b[c * 4 + 1] +
+                a[2 * 4 + row] * b[c * 4 + 2] +
+                a[3 * 4 + row] * b[c * 4 + 3];
+        }
+    }
+    memcpy(out, r, sizeof(r));
+}
+
+static void mat4_perspective(float *m, float fovy_rad, float aspect, float zn, float zf) {
+    float f = 1.0f / tanf(fovy_rad * 0.5f);
+    memset(m, 0, 16 * sizeof(float));
+    m[0] = f / aspect;
+    m[5] = f;
+    m[10] = (zf + zn) / (zn - zf);
+    m[11] = -1.0f;
+    m[14] = (2.0f * zf * zn) / (zn - zf);
+}
+
+static void mat4_model(float *m, float rx, float ry, float rz, float s) {
+    float cx = cosf(rx), sx = sinf(rx);
+    float cy = cosf(ry), sy = sinf(ry);
+    float cz = cosf(rz), sz = sinf(rz);
+    mat4_identity(m);
+    /* Ry * Rx * Rz * scale */
+    m[0] = (cy * cz + sy * sx * sz) * s;
+    m[1] = (cx * sz) * s;
+    m[2] = (-sy * cz + cy * sx * sz) * s;
+    m[4] = (-cy * sz + sy * sx * cz) * s;
+    m[5] = (cx * cz) * s;
+    m[6] = (sy * sz + cy * sx * cz) * s;
+    m[8] = (sy * cx) * s;
+    m[9] = (-sx) * s;
+    m[10] = (cy * cx) * s;
+}
+
 static void *gl_render_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&g_win_mutex);
@@ -366,24 +478,104 @@ static void *gl_render_thread(void *arg) {
         return NULL;
     }
 
+    /* Build indexed 3D cube VAO/VBO/IBO (pos + normal) */
+    const float cube_verts[] = {
+        /* +Z */ -1,-1, 1, 0,0,1,   1,-1, 1, 0,0,1,   1, 1, 1, 0,0,1,  -1, 1, 1, 0,0,1,
+        /* -Z */  1,-1,-1, 0,0,-1, -1,-1,-1, 0,0,-1, -1, 1,-1, 0,0,-1,  1, 1,-1, 0,0,-1,
+        /* +X */  1,-1, 1, 1,0,0,   1,-1,-1, 1,0,0,   1, 1,-1, 1,0,0,   1, 1, 1, 1,0,0,
+        /* -X */ -1,-1,-1,-1,0,0,  -1,-1, 1,-1,0,0,  -1, 1, 1,-1,0,0,  -1, 1,-1,-1,0,0,
+        /* +Y */ -1, 1, 1, 0,1,0,   1, 1, 1, 0,1,0,   1, 1,-1, 0,1,0,  -1, 1,-1, 0,1,0,
+        /* -Y */ -1,-1,-1, 0,-1,0,  1,-1,-1, 0,-1,0,  1,-1, 1, 0,-1,0, -1,-1, 1, 0,-1,0,
+    };
+    const uint16_t cube_idx[] = {
+         0, 1, 2,  2, 3, 0,   4, 5, 6,  6, 7, 4,   8, 9,10, 10,11, 8,
+        12,13,14, 14,15,12,  16,17,18, 18,19,16,  20,21,22, 22,23,20
+    };
+    GLuint vao = 0, vbo = 0, ibo = 0;
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+    glGenBuffers(1, &ibo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(cube_verts), cube_verts, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(cube_idx), cube_idx, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
+    glBindVertexArray(0);
+
+    GLuint prog = link_program(DEFAULT_VERT_GLSL, DEFAULT_FRAG_GLSL);
+    glEnable(GL_DEPTH_TEST);
+
     float t = 0.0f;
     struct timespec ts = { 0, 16666667L }; /* ~60 Hz */
     while (g_gl_running) {
+        if (g_gl_shader_dirty) {
+            pthread_mutex_lock(&g_gl_state_mutex);
+            const char *vs = g_gl_vert_src ? g_gl_vert_src : DEFAULT_VERT_GLSL;
+            const char *fs = g_gl_frag_src ? g_gl_frag_src : DEFAULT_FRAG_GLSL;
+            GLuint next = link_program(vs, fs);
+            g_gl_shader_dirty = 0;
+            pthread_mutex_unlock(&g_gl_state_mutex);
+            if (next) {
+                if (prog) glDeleteProgram(prog);
+                prog = next;
+            }
+        }
+
         EGLint w = 0, h = 0;
         eglQuerySurface(display, surface, EGL_WIDTH, &w);
         eglQuerySurface(display, surface, EGL_HEIGHT, &h);
-        if (w > 0 && h > 0) glViewport(0, 0, w, h);
+        if (w <= 0) w = 1;
+        if (h <= 0) h = 1;
+        glViewport(0, 0, w, h);
 
-        float r = 0.04f + 0.06f * (0.5f + 0.5f * sinf(t));
-        float g = 0.06f + 0.14f * (0.5f + 0.5f * sinf(t + 2.094f));
-        float b = 0.10f + 0.20f * (0.5f + 0.5f * sinf(t + 4.188f));
-        glClearColor(r, g, b, 1.0f);
+        float cx, cy, cz, rx, ry, rz, sc;
+        int spin;
+        pthread_mutex_lock(&g_gl_state_mutex);
+        cx = g_gl_cam[0]; cy = g_gl_cam[1]; cz = g_gl_cam[2];
+        rx = g_gl_rot[0]; ry = g_gl_rot[1]; rz = g_gl_rot[2];
+        sc = g_gl_scale;
+        spin = g_gl_auto_spin;
+        pthread_mutex_unlock(&g_gl_state_mutex);
+        if (spin) { ry += t * 0.8f; rx += sinf(t * 0.4f) * 0.25f; }
+
+        glClearColor(0.035f, 0.043f, 0.063f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        eglSwapBuffers(display, surface);
 
-        t += 0.03f;
+        if (prog) {
+            float proj[16], view[16], model[16], vp[16], mvp[16];
+            mat4_perspective(proj, 1.0472f, (float)w / (float)h, 0.1f, 100.0f);
+            mat4_identity(view);
+            view[12] = -cx; view[13] = -cy; view[14] = -cz;
+            mat4_model(model, rx, ry, rz, sc);
+            mat4_mul(vp, proj, view);
+            mat4_mul(mvp, vp, model);
+
+            glUseProgram(prog);
+            GLint u_mvp = glGetUniformLocation(prog, "u_mvp");
+            GLint u_time = glGetUniformLocation(prog, "u_time");
+            GLint u_res = glGetUniformLocation(prog, "u_res");
+            if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
+            if (u_time >= 0) glUniform1f(u_time, t);
+            if (u_res >= 0) glUniform2f(u_res, (float)w, (float)h);
+
+            glBindVertexArray(vao);
+            glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, 0);
+            glBindVertexArray(0);
+        }
+
+        eglSwapBuffers(display, surface);
+        t += 0.0166f;
         nanosleep(&ts, NULL);
     }
+
+    if (prog) glDeleteProgram(prog);
+    if (vao) glDeleteVertexArrays(1, &vao);
+    if (vbo) glDeleteBuffers(1, &vbo);
+    if (ibo) glDeleteBuffers(1, &ibo);
 
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);
@@ -432,4 +624,39 @@ Java_com_cancode_gameloader_MainActivity_nativeGetSurfaceSize(JNIEnv *env, jobje
     char out[96];
     snprintf(out, sizeof(out), "{\"ok\":true,\"w\":%d,\"h\":%d}", w, h);
     return (*env)->NewStringUTF(env, out);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeSetGlShader(
+    JNIEnv *env, jobject thiz, jstring jvert, jstring jfrag
+) {
+    (void)thiz;
+    const char *v = jvert ? (*env)->GetStringUTFChars(env, jvert, NULL) : NULL;
+    const char *f = jfrag ? (*env)->GetStringUTFChars(env, jfrag, NULL) : NULL;
+    pthread_mutex_lock(&g_gl_state_mutex);
+    if (g_gl_vert_src) { free(g_gl_vert_src); g_gl_vert_src = NULL; }
+    if (g_gl_frag_src) { free(g_gl_frag_src); g_gl_frag_src = NULL; }
+    if (v && v[0]) g_gl_vert_src = strdup(v);
+    if (f && f[0]) g_gl_frag_src = strdup(f);
+    g_gl_shader_dirty = 1;
+    pthread_mutex_unlock(&g_gl_state_mutex);
+    if (jvert && v) (*env)->ReleaseStringUTFChars(env, jvert, v);
+    if (jfrag && f) (*env)->ReleaseStringUTFChars(env, jfrag, f);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
+    JNIEnv *env, jobject thiz,
+    jfloat camX, jfloat camY, jfloat camZ,
+    jfloat rotX, jfloat rotY, jfloat rotZ,
+    jfloat scale, jboolean autoSpin
+) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_gl_state_mutex);
+    g_gl_cam[0] = camX; g_gl_cam[1] = camY; g_gl_cam[2] = camZ;
+    g_gl_rot[0] = rotX; g_gl_rot[1] = rotY; g_gl_rot[2] = rotZ;
+    g_gl_scale = scale > 0.01f ? scale : 1.0f;
+    g_gl_auto_spin = autoSpin ? 1 : 0;
+    pthread_mutex_unlock(&g_gl_state_mutex);
 }
