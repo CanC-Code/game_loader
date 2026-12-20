@@ -5,6 +5,8 @@ import android.text.Editable
 import android.text.Spannable
 import android.text.style.ForegroundColorSpan
 import com.chaquo.python.Python
+import org.json.JSONObject
+import org.luaj.vm2.lib.jse.JsePlatform
 
 object SyntaxValidator {
     fun runLiveValidation(code: String, lang: String): Triple<Boolean, Int, String> {

@@ -11,6 +11,7 @@ add_library(
     gameloader_native
     SHARED
     native_bridge.c
+    android_stubs.c
     ${PICOC_CORE_SRCS}
     ${PICOC_STDLIB_SRCS}
 )
