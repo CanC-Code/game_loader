@@ -4,9 +4,11 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include "picoc/picoc.h"
 
 static long g_native_ticks = 0;
+static pthread_mutex_t g_picoc_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 JNIEXPORT jstring JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeCall(
@@ -57,9 +59,11 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
         return (*env)->NewStringUTF(env, "Error: null C source");
     }
 
+    pthread_mutex_lock(&g_picoc_mutex);
     // Redirect stdout & stderr into a pipe so printf() / PicoC errors return to CONSOLE
     int pipefd[2];
     if (pipe(pipefd) != 0) {
+        pthread_mutex_unlock(&g_picoc_mutex);
         (*env)->ReleaseStringUTFChars(env, jcode, code);
         return (*env)->NewStringUTF(env, "Error: failed to create output pipe");
     }
@@ -106,6 +110,7 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
         buf[len] = '\0';
     }
     close(pipefd[0]);
+    pthread_mutex_unlock(&g_picoc_mutex);
     (*env)->ReleaseStringUTFChars(env, jcode, code);
 
     jstring res = (*env)->NewStringUTF(env, (buf && len > 0) ? buf : "(C exited with no output)");

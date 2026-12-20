@@ -97,8 +97,10 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
             "landscape" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             "portrait" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
-        val entry = File(dir, obj.optString("entry", "index.html"))
-        if (entry.exists()) {
+        val baseDir = dir.canonicalFile
+        val basePrefix = baseDir.path + File.separator
+        val entry = File(dir, obj.optString("entry", "index.html")).canonicalFile
+        if (entry.path.startsWith(basePrefix) && entry.exists()) {
             val name = obj.optString("name", dir.name)
             val sources = obj.optJSONArray("sources")
             val cFiles = mutableListOf<File>()
@@ -107,8 +109,8 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
                 for (i in 0 until sources.length()) {
                     val rel = sources.optString(i, "")
                     if (rel.isBlank()) continue
-                    val f = File(dir, rel)
-                    if (!f.exists() || !f.isFile) continue
+                    val f = File(dir, rel).canonicalFile
+                    if (!f.path.startsWith(basePrefix) || !f.exists() || !f.isFile) continue
                     when (f.extension.lowercase()) {
                         "c" -> cFiles.add(f)
                         "lua" -> luaFiles.add(f)
