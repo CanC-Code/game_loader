@@ -99,7 +99,14 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
         }
         val baseDir = dir.canonicalFile
         val basePrefix = baseDir.path + File.separator
-        val entry = File(dir, obj.optString("entry", "index.html")).canonicalFile
+        val launcherRel = obj.optString("launcher").ifBlank { obj.optString("entry", "index.html") }
+        val entry = File(dir, launcherRel).canonicalFile
+        val scenesObj = obj.optJSONObject("scenes")
+        if (scenesObj != null) {
+            sharedKv["cartridge_scenes"] = scenesObj.toString()
+        } else {
+            sharedKv.remove("cartridge_scenes")
+        }
         if (entry.path.startsWith(basePrefix) && entry.exists()) {
             val name = obj.optString("name", dir.name)
             val sources = obj.optJSONArray("sources")
