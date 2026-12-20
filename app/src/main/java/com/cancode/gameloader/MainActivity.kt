@@ -95,15 +95,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gameWebView: WebView
     private lateinit var gameRecycler: RecyclerView
     private lateinit var emptyView: TextView
-    private lateinit var outputView: TextView
+    internal lateinit var outputView: TextView
     private lateinit var consoleInput: EditText
-    private lateinit var editFileName: EditText
-    private lateinit var editCodeArea: EditText
+    internal lateinit var editFileName: EditText
+    internal lateinit var editCodeArea: EditText
     private lateinit var btnExitFullscreen: ImageButton
     private lateinit var btnModePlay: MaterialButton
     private lateinit var btnModeEdit: MaterialButton
 
-    private lateinit var internalGamesDir: File
+    internal lateinit var internalGamesDir: File
     private lateinit var cacheRunDir: File
     private lateinit var adapter: GameAdapter
     private val games = mutableListOf<GameEntry>()
@@ -111,7 +111,7 @@ class MainActivity : AppCompatActivity() {
     private var activeFilter: String = "ALL"
     private var replLang: String = "PY"
     private var applyEditorLang: ((String, Boolean) -> Unit)? = null
-    private var editorLang: String = "py"
+    internal var editorLang: String = "py"
     private val editorUndoStack = ArrayDeque<String>()
     private val editorRedoStack = ArrayDeque<String>()
     private var ignoreUndoPush = false
@@ -120,7 +120,7 @@ class MainActivity : AppCompatActivity() {
     private val sharedKv = ConcurrentHashMap<String, String>()
     private var previewPlayer: MediaPlayer? = null
     internal val expandedDirs = mutableSetOf<String>()
-    private var currentEditingFile: File? = null
+    internal var currentEditingFile: File? = null
     private var activeSearchQuery: String = "" 
     private val validateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var validateRunnable: Runnable? = null

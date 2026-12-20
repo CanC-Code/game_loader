@@ -184,7 +184,7 @@ internal fun MainActivity.showFileExplorerDialog() {
     dialog.show()
 }
 
-private fun openFileInEditor(f: File) {
+internal fun MainActivity.openFileInEditor(f: File) {
     currentEditingFile = f
     val rel = f.relativeTo(internalGamesDir).path
     editFileName.setText(rel)
