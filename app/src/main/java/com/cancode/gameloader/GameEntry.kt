@@ -26,6 +26,7 @@ data class GameEntry(
     }
     val isWeb: Boolean get() = ext == "html" || ext == "htm" || ext == "js"
     val isLua: Boolean get() = ext == "lua"
+    val isC: Boolean get() = ext == "c"
 }
 
 class GameAdapter(

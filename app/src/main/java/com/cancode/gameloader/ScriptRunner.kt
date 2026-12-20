@@ -125,6 +125,19 @@ internal fun MainActivity.runEntry(entry: GameEntry) {
         return
     }
 
+    if (entry.isC) {
+        outputView.text = "Running ${entry.name} (C / PicoC)..."
+        currentTask = executor.submit {
+            val out = try {
+                nativeRunC(fileToRun.readText())
+            } catch (e: Throwable) {
+                "C error: ${e.message ?: e.javaClass.simpleName}"
+            }
+            runOnUiThread { outputView.text = out }
+        }
+        return
+    }
+
     if (entry.isLua) {
         outputView.text = "Running ${entry.name} (Lua)..."
         currentTask = executor.submit {
