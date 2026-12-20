@@ -50,6 +50,9 @@ import org.luaj.vm2.lib.jse.JsePlatform
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
+import android.media.MediaPlayer
 import java.io.PrintStream
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -163,6 +166,8 @@ class MainActivity : AppCompatActivity() {
     private var isAutoIndenting = false
     private var lastDiagLine: Int = 1
     private val sharedKv = ConcurrentHashMap<String, String>()
+    private var previewPlayer: MediaPlayer? = null
+    private var activeSearchQuery: String = "" 
     private val validateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var validateRunnable: Runnable? = null
     private val executor = Executors.newSingleThreadExecutor()
@@ -528,6 +533,8 @@ class MainActivity : AppCompatActivity() {
             val txt = editCodeArea.text?.toString() ?: ""
             val lines = if (txt.isEmpty()) 1 else txt.count { it == '\n' } + 1
             editorStatsText.text = "${editorLang.uppercase()} | $lines line${if (lines == 1) "" else "s"} | ${txt.length} chars"
+            val gutter = findViewById<TextView>(R.id.editorLineNumbers)
+            gutter.text = (1..lines).joinToString("\n")
         }
 
         fun setEditorLanguage(lang: String, renameExtension: Boolean) {
@@ -696,6 +703,20 @@ class MainActivity : AppCompatActivity() {
             editCodeArea.setSelection(pos.coerceIn(0, txt.length))
         }
 
+        editCodeArea.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            findViewById<TextView>(R.id.editorLineNumbers).scrollTo(0, scrollY)
+        }
+
+        findViewById<EditText>(R.id.librarySearchInput)?.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                activeSearchQuery = s?.toString()?.trim()?.lowercase() ?: ""
+                refreshList()
+            }
+        })
+
+        refreshEditorFileTabs()
         setEditorLanguage("py", renameExtension = false)
 
         findViewById<NavigationView>(R.id.navView).setNavigationItemSelectedListener { item ->
@@ -708,6 +729,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.nav_import_zip -> zipLauncher.launch(arrayOf("application/zip", "*/*"))
                 R.id.nav_import_asset -> assetLauncher.launch(arrayOf("*/*"))
                 R.id.nav_browse_assets -> showAssetsDialog()
+                R.id.nav_export_zip -> exportGamesAsZip()
                 R.id.nav_set_folder -> folderPickerLauncher.launch(null)
                 R.id.nav_reset_folder -> {
                     prefs.edit().remove(keyFolderUri).apply()
@@ -1286,6 +1308,23 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 dlgBuilder
+                    .apply {
+                        if (f.extension.lowercase() in setOf("mp3", "wav", "ogg")) {
+                            setNeutralButton("Play Audio") { _, _ ->
+                                try {
+                                    previewPlayer?.release()
+                                    previewPlayer = MediaPlayer().apply {
+                                        setDataSource(f.absolutePath)
+                                        prepare()
+                                        start()
+                                    }
+                                    outputView.text = "Playing audio: ${f.name}"
+                                } catch (e: Throwable) {
+                                    outputView.text = "Audio preview error: ${e.message}"
+                                }
+                            }
+                        }
+                    }
                     .setPositiveButton("Insert Path") { _, _ ->
                         val ext = f.extension.lowercase()
                         val snippet = when (ext) {
@@ -1359,6 +1398,57 @@ class MainActivity : AppCompatActivity() {
         }
         comRegex.findAll(text).forEach {
             editable.setSpan(ForegroundColorSpan(comColor), it.range.first, it.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    private fun refreshEditorFileTabs() {
+        val bar = findViewById<LinearLayout>(R.id.editorFileTabs) ?: return
+        bar.removeAllViews()
+        val files = internalGamesDir.listFiles()
+            ?.filter { it.isFile && it.extension.lowercase() in setOf("py", "html", "js", "lua", "json", "txt", "c", "h") }
+            ?.sortedBy { it.name } ?: emptyList()
+        if (files.isEmpty()) return
+        files.forEach { file ->
+            val tab = TextView(this).apply {
+                text = file.name
+                textSize = 11f
+                setPadding(24, 10, 24, 10)
+                setTextColor(android.graphics.Color.parseColor("#e2e8f0"))
+                setBackgroundColor(android.graphics.Color.parseColor("#1e2235"))
+                setOnClickListener {
+                    editFileName.setText(file.name)
+                    editCodeArea.setText(file.readText())
+                    val ext = file.extension.lowercase()
+                    if (ext in setOf("py", "html", "js", "lua")) {
+                        editorLang = ext
+                    }
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = 6 }
+            bar.addView(tab, lp)
+        }
+    }
+
+    private fun exportGamesAsZip() {
+        val stamp = System.currentTimeMillis()
+        val outFile = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "game_loader_export_$stamp.zip")
+        var count = 0
+        try {
+            ZipOutputStream(outFile.outputStream().buffered()).use { zos ->
+                internalGamesDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val rel = f.relativeTo(internalGamesDir).path
+                    zos.putNextEntry(ZipEntry(rel))
+                    f.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                    count++
+                }
+            }
+            outputView.text = "Exported $count files → ${outFile.absolutePath}"
+        } catch (e: Throwable) {
+            outputView.text = "ZIP export error: ${e.message}"
         }
     }
 }
