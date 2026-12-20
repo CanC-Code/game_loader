@@ -220,7 +220,7 @@
                     android:layout_height="0dp"
                     android:layout_weight="1"
                     android:gravity="center"
-                    android:text="No games yet (.py, .html, .js, .lua).\nOpen ☰ menu → Add Starter Templates or tap + New."
+                    android:text="No games yet (.py, .html, .js, .lua, .c).\nOpen ☰ menu → Add Starter Templates or switch to Edit → + New."
                     android:textAlignment="center"
                     android:textColor="@color/text_secondary"
                     android:textSize="14sp"
@@ -352,7 +352,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:background="@drawable/bg_card"
-                        android:hint="name.py, game.html, app.js, or script.lua"
+                        android:hint="name.py, game.html, app.js, script.lua, or kernel.c"
                         android:padding="10dp"
                         android:singleLine="true"
                         android:textColor="@color/text_primary"
@@ -461,7 +461,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:fontFamily="monospace"
-                        android:text="PY | 1 line | 0 chars"
+                        android:text="PY | 1L · 0C"
                         android:textColor="@color/text_secondary"
                         android:textSize="10sp" />
 

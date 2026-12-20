@@ -490,7 +490,7 @@ class MainActivity : AppCompatActivity() {
         fun updateEditorStats() {
             val txt = editCodeArea.text?.toString() ?: ""
             val lines = if (txt.isEmpty()) 1 else txt.count { it == '\n' } + 1
-            editorStatsText.text = "${editorLang.uppercase()} | $lines line${if (lines == 1) "" else "s"} | ${txt.length} chars"
+            editorStatsText.text = "${editorLang.uppercase()} | ${lines}L · ${txt.length}C"
             // Line numbers now rendered directly inside LinedCodeEditText
         }
 
