@@ -747,7 +747,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun getSavedFolderUri(): Uri? {
+    internal fun getSavedFolderUri(): Uri? {
         val raw = prefs.getString(keyFolderUri, null) ?: return null
         return Uri.parse(raw)
     }
