@@ -136,8 +136,19 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
                     }
                     val summary = results.joinToString(" | ")
                     sharedKv["cartridge_preflight"] = summary
+                    val payload = JSONObject()
+                        .put("ok", true)
+                        .put("event", "cartridge_preflight")
+                        .put("cartridge", name)
+                        .put("summary", summary)
+                        .toString()
+                    val quoted = JSONObject.quote(payload)
                     runOnUiThread {
                         outputView.text = "[$name] $summary"
+                        gameWebView.evaluateJavascript(
+                            "if (window.onPyMessage) window.onPyMessage(JSON.parse($quoted));",
+                            null
+                        )
                     }
                 }
             }
