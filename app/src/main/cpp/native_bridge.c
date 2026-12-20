@@ -18,6 +18,12 @@ static pthread_mutex_t g_picoc_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
 static ANativeWindow *g_native_window = NULL;
 
+static inline uint32_t argb_to_rgba_le(uint32_t argb) {
+    return (argb & 0xFF00FF00U)
+         | ((argb & 0x00FF0000U) >> 16)
+         | ((argb & 0x000000FFU) << 16);
+}
+
 JNIEXPORT void JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeSetSurface(
     JNIEnv *env,
@@ -52,7 +58,7 @@ Java_com_cancode_gameloader_MainActivity_nativeBlitClear(
         pthread_mutex_unlock(&g_win_mutex);
         return JNI_FALSE;
     }
-    uint32_t color = (uint32_t)argb;
+    uint32_t color = argb_to_rgba_le((uint32_t)argb);
     uint32_t *pixels = (uint32_t *)buf.bits;
     for (int y = 0; y < buf.height; y++) {
         uint32_t *row = pixels + (y * buf.stride);
@@ -85,7 +91,7 @@ Java_com_cancode_gameloader_MainActivity_nativeDrawBatch(
     }
 
     uint32_t *pixels = (uint32_t *)buf.bits;
-    uint32_t bg = (uint32_t)clearArgb;
+    uint32_t bg = argb_to_rgba_le((uint32_t)clearArgb);
     for (int y = 0; y < buf.height; y++) {
         uint32_t *row = pixels + (y * buf.stride);
         for (int x = 0; x < buf.width; x++) {
@@ -103,7 +109,7 @@ Java_com_cancode_gameloader_MainActivity_nativeDrawBatch(
                     int ry = data[i + 1];
                     int rw = data[i + 2];
                     int rh = data[i + 3];
-                    uint32_t col = (uint32_t)data[i + 4];
+                    uint32_t col = argb_to_rgba_le((uint32_t)data[i + 4]);
                     int x0 = rx < 0 ? 0 : rx;
                     int y0 = ry < 0 ? 0 : ry;
                     int x1 = rx + rw;
