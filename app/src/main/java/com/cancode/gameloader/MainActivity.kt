@@ -176,6 +176,10 @@ class MainActivity : AppCompatActivity() {
                             py.callAttr("handle_bridge", sub, currentWebDir)
                         }
                         JSONObject().put("ok", true).put("scheduled", true).toString()
+                    } else if (obj.optString("action") == "c") {
+                        val code = obj.optString("code", "")
+                        val out = nativeRunC(code)
+                        JSONObject().put("ok", true).put("runtime", "c").put("output", out).toString()
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)
