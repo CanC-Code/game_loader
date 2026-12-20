@@ -117,6 +117,9 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
                     }
                 }
             }
+            currentWebDir = baseDir.absolutePath
+            webContainer.visibility = View.VISIBLE
+            gameWebView.loadUrl("file://${entry.absolutePath}")
             outputView.text = "Loaded cartridge '$name' → ${entry.name} (pre-flight: ${cFiles.size}C, ${luaFiles.size}LUA)"
             if (cFiles.isNotEmpty() || luaFiles.isNotEmpty()) {
                 executor.submit {
