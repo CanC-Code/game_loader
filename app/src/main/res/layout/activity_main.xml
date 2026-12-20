@@ -457,6 +457,21 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
+                <TextView
+                    android:id="@+id/editorDiagText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="#0d111a"
+                    android:fontFamily="monospace"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="4dp"
+                    android:singleLine="true"
+                    android:ellipsize="end"
+                    android:text="✓ Ready (Live validation active)"
+                    android:textColor="#00d4aa"
+                    android:textSize="11sp" />
+
                 <EditText
                     android:id="@+id/editCodeArea"
                     android:layout_width="match_parent"

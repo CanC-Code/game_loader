@@ -151,6 +151,9 @@ class MainActivity : AppCompatActivity() {
     private var editorLang: String = "py"
     private val editorUndoStack = ArrayDeque<String>()
     private var ignoreUndoPush = false
+    private var lastDiagLine: Int = 1
+    private val validateHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var validateRunnable: Runnable? = null
     private val executor = Executors.newSingleThreadExecutor()
     private var currentTask: Future<*>? = null
     private var currentWebDir: String = ""
@@ -524,6 +527,27 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 updateEditorStats()
+                validateRunnable?.let { validateHandler.removeCallbacks(it) }
+                val codeSnapshot = s?.toString() ?: ""
+                val langSnapshot = editorLang
+                val r = Runnable {
+                    scheduler.submit("lint_$langSnapshot", TaskScheduler.Priority.LOW) {
+                        val (ok, line, msg) = runLiveValidation(codeSnapshot, langSnapshot)
+                        runOnUiThread {
+                            val diag = findViewById<TextView>(R.id.editorDiagText)
+                            lastDiagLine = line
+                            if (ok) {
+                                diag.text = "✓ $msg"
+                                diag.setTextColor(android.graphics.Color.parseColor("#00d4aa"))
+                            } else {
+                                diag.text = "✗ L$line: $msg  (tap to jump)"
+                                diag.setTextColor(android.graphics.Color.parseColor("#ff6b6b"))
+                            }
+                        }
+                    }
+                }
+                validateRunnable = r
+                validateHandler.postDelayed(r, 400L)
             }
         })
 
@@ -542,6 +566,16 @@ class MainActivity : AppCompatActivity() {
                 editorUndoStack.addLast(editCodeArea.text.toString())
                 editCodeArea.setText("")
             }
+        }
+
+        findViewById<TextView>(R.id.editorDiagText).setOnClickListener {
+            val txt = editCodeArea.text?.toString() ?: return@setOnClickListener
+            val lines = txt.split('\n')
+            var pos = 0
+            val targetIdx = (lastDiagLine - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+            for (i in 0 until targetIdx) pos += lines[i].length + 1
+            editCodeArea.requestFocus()
+            editCodeArea.setSelection(pos.coerceIn(0, txt.length))
         }
 
         setEditorLanguage("py", renameExtension = false)
@@ -972,5 +1006,102 @@ class MainActivity : AppCompatActivity() {
             outputView.text = "ZIP import error: ${e.message}"
         }
         refreshList()
+    }
+
+    private fun runLiveValidation(code: String, lang: String): Triple<Boolean, Int, String> {
+        if (code.isBlank()) return Triple(true, 1, "Empty buffer")
+        return when (lang) {
+            "py" -> {
+                try {
+                    val py = Python.getInstance().getModule("runner")
+                    val raw = py.callAttr("validate_code", code, "py").toString()
+                    val obj = JSONObject(raw)
+                    Triple(
+                        obj.optBoolean("ok", true),
+                        obj.optInt("line", 1),
+                        obj.optString("message", "OK")
+                    )
+                } catch (e: Throwable) {
+                    Triple(false, 1, e.message ?: "Python validator error")
+                }
+            }
+            "lua" -> {
+                try {
+                    val globals = JsePlatform.standardGlobals()
+                    globals.load(code)
+                    Triple(true, 1, "Syntax OK (LuaJ compiler)")
+                } catch (e: Throwable) {
+                    val msg = e.message ?: "Lua syntax error"
+                    val match = Regex(":(\\d+):").find(msg)
+                    val line = match?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                    Triple(false, line, msg.substringAfterLast(':').trim())
+                }
+            }
+            "js" -> validateBrackets(code, "JS")
+            "html" -> validateHtmlAndBrackets(code)
+            else -> Triple(true, 1, "OK")
+        }
+    }
+
+    private fun validateBrackets(code: String, label: String): Triple<Boolean, Int, String> {
+        val stack = ArrayDeque<Pair<Char, Int>>()
+        var line = 1
+        var inStr: Char? = null
+        var i = 0
+        while (i < code.length) {
+            val ch = code[i]
+            if (ch == '\n') line++
+            if (inStr != null) {
+                if (ch == '\\' && i + 1 < code.length) { i += 2; continue }
+                if (ch == inStr) inStr = null
+                i++; continue
+            }
+            if (ch == '/' && i + 1 < code.length && code[i + 1] == '/') {
+                while (i < code.length && code[i] != '\n') i++
+                continue
+            }
+            if (ch == '"' || ch == '\'' || ch == '`') {
+                inStr = ch
+            } else if (ch == '(' || ch == '[' || ch == '{') {
+                stack.addLast(ch to line)
+            } else if (ch == ')' || ch == ']' || ch == '}') {
+                if (stack.isEmpty()) return Triple(false, line, "Unmatched '$ch' ($label)")
+                val (open, _) = stack.removeLast()
+                val match = (open == '(' && ch == ')') || (open == '[' && ch == ']') || (open == '{' && ch == '}')
+                if (!match) return Triple(false, line, "Mismatched '$open' vs '$ch' ($label)")
+            }
+            i++
+        }
+        if (inStr != null) return Triple(false, line, "Unclosed string literal ($label)")
+        if (stack.isNotEmpty()) {
+            val (open, openLine) = stack.last()
+            return Triple(false, openLine, "Unclosed '$open' ($label)")
+        }
+        return Triple(true, 1, "Syntax OK ($label brackets/strings balanced)")
+    }
+
+    private fun validateHtmlAndBrackets(code: String): Triple<Boolean, Int, String> {
+        val tagRegex = Regex("<(/?)([a-zA-Z][a-zA-Z0-9]*)[^>]*?(/?)>")
+        val voidTags = setOf("meta", "link", "br", "hr", "img", "input", "source", "area", "base", "col", "embed", "param", "track", "wbr")
+        val stack = ArrayDeque<Pair<String, Int>>()
+        for (m in tagRegex.findAll(code)) {
+            val isClose = m.groupValues[1] == "/"
+            val name = m.groupValues[2].lowercase()
+            val isSelf = m.groupValues[3] == "/"
+            if (name in voidTags || isSelf) continue
+            val line = code.substring(0, m.range.first).count { it == '\n' } + 1
+            if (!isClose) {
+                stack.addLast(name to line)
+            } else {
+                if (stack.isEmpty()) return Triple(false, line, "Unexpected closing </$name>")
+                val (open, _) = stack.removeLast()
+                if (open != name) return Triple(false, line, "Expected </$open> before </$name>")
+            }
+        }
+        if (stack.isNotEmpty()) {
+            val (open, openLine) = stack.last()
+            return Triple(false, openLine, "Unclosed <$open> tag")
+        }
+        return Triple(true, 1, "HTML structure OK")
     }
 }

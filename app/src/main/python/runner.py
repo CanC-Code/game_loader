@@ -86,3 +86,20 @@ def handle_bridge(payload_json: str, work_dir: str = "") -> str:
 
 def run_sample() -> str:
     return "Hello from Chaquopy Python 3.11!\nUse ☰ → Add Starter Templates to generate Python, Multi-Layer Canvas, and Hybrid Bridge demos."
+
+
+def validate_code(code: str, lang: str = "py") -> str:
+    """Fast, non-executing syntax validation returning JSON {ok, line, col, message}."""
+    import ast
+    if lang == "py":
+        try:
+            ast.parse(code)
+            return json.dumps({"ok": True, "message": "Syntax OK (Python AST)"})
+        except SyntaxError as e:
+            return json.dumps({
+                "ok": False,
+                "line": e.lineno or 1,
+                "col": e.offset or 1,
+                "message": e.msg or "SyntaxError"
+            })
+    return json.dumps({"ok": True, "message": "OK"})
