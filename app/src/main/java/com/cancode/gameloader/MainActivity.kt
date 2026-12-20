@@ -288,6 +288,7 @@ class MainActivity : AppCompatActivity() {
         editContainer = findViewById(R.id.editContainer)
         webContainer = findViewById(R.id.webContainer)
         gameWebView = findViewById<WebView>(R.id.gameWebView).apply {
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true

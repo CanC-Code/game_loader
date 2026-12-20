@@ -112,7 +112,7 @@ internal fun MainActivity.runEntry(entry: GameEntry) {
         currentWebDir = fileToRun.parent ?: internalGamesDir.absolutePath
         val webDirFile = fileToRun.parentFile
         if (webDirFile != null && java.io.File(webDirFile, "manifest.json").exists()) {
-            launchCartridgeManifest(webDirFile)
+            if (launchCartridgeManifest(webDirFile)) return
         }
         webContainer.visibility = View.VISIBLE
         if (entry.ext == "js") {
