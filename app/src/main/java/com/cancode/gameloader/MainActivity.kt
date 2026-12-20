@@ -71,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeRunC(code: String): String
     private external fun nativeSetSurface(surface: android.view.Surface?)
     private external fun nativeBlitClear(argb: Int): Boolean
+    private external fun nativeDrawBatch(clearArgb: Int, rects: IntArray): Boolean
     internal fun runC(code: String): String = nativeRunC(code)
     external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
@@ -206,6 +207,40 @@ class MainActivity : AppCompatActivity() {
                             .put("ok", true)
                             .put("visible", visible)
                             .put("blitted", blitted)
+                            .toString()
+                    } else if (obj.optString("action") == "native_frame") {
+                        val clearHex = obj.optString("clear", "#090b10")
+                        val clearColor = try {
+                            android.graphics.Color.parseColor(clearHex)
+                        } catch (_: Throwable) {
+                            android.graphics.Color.parseColor("#090b10")
+                        }
+                        val arr = obj.optJSONArray("rects")
+                        val rectCount = arr?.length() ?: 0
+                        val packed = IntArray(rectCount * 5)
+                        var idx = 0
+                        if (arr != null) {
+                            for (i in 0 until rectCount) {
+                                val r = arr.optJSONArray(i) ?: continue
+                                if (r.length() < 5) continue
+                                packed[idx++] = r.optInt(0, 0)
+                                packed[idx++] = r.optInt(1, 0)
+                                packed[idx++] = r.optInt(2, 0)
+                                packed[idx++] = r.optInt(3, 0)
+                                val colStr = r.optString(4, "#00d4aa")
+                                packed[idx++] = try {
+                                    android.graphics.Color.parseColor(colStr)
+                                } catch (_: Throwable) {
+                                    android.graphics.Color.parseColor("#00d4aa")
+                                }
+                            }
+                        }
+                        val payloadArr = if (idx == packed.size) packed else packed.copyOf(idx)
+                        val ok = nativeDrawBatch(clearColor, payloadArr)
+                        JSONObject()
+                            .put("ok", ok)
+                            .put("runtime", "native")
+                            .put("rects", idx / 5)
                             .toString()
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")

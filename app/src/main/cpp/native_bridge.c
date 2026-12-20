@@ -61,6 +61,68 @@ Java_com_cancode_gameloader_MainActivity_nativeBlitClear(
     return JNI_TRUE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeDrawBatch(
+    JNIEnv *env,
+    jobject thiz,
+    jint clearArgb,
+    jintArray jrects
+) {
+    pthread_mutex_lock(&g_win_mutex);
+    if (g_native_window == NULL) {
+        pthread_mutex_unlock(&g_win_mutex);
+        return JNI_FALSE;
+    }
+    ANativeWindow_setBuffersGeometry(g_native_window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_Buffer buf;
+    if (ANativeWindow_lock(g_native_window, &buf, NULL) != 0) {
+        pthread_mutex_unlock(&g_win_mutex);
+        return JNI_FALSE;
+    }
+
+    uint32_t *pixels = (uint32_t *)buf.bits;
+    uint32_t bg = (uint32_t)clearArgb;
+    for (int y = 0; y < buf.height; y++) {
+        uint32_t *row = pixels + (y * buf.stride);
+        for (int x = 0; x < buf.width; x++) {
+            row[x] = bg;
+        }
+    }
+
+    if (jrects != NULL) {
+        jsize len = (*env)->GetArrayLength(env, jrects);
+        if (len >= 5) {
+            jint *data = (*env)->GetIntArrayElements(env, jrects, NULL);
+            if (data != NULL) {
+                for (jsize i = 0; i + 4 < len; i += 5) {
+                    int rx = data[i];
+                    int ry = data[i + 1];
+                    int rw = data[i + 2];
+                    int rh = data[i + 3];
+                    uint32_t col = (uint32_t)data[i + 4];
+                    int x0 = rx < 0 ? 0 : rx;
+                    int y0 = ry < 0 ? 0 : ry;
+                    int x1 = rx + rw;
+                    int y1 = ry + rh;
+                    if (x1 > buf.width) x1 = buf.width;
+                    if (y1 > buf.height) y1 = buf.height;
+                    for (int y = y0; y < y1; y++) {
+                        uint32_t *row = pixels + (y * buf.stride);
+                        for (int x = x0; x < x1; x++) {
+                            row[x] = col;
+                        }
+                    }
+                }
+                (*env)->ReleaseIntArrayElements(env, jrects, data, JNI_ABORT);
+            }
+        }
+    }
+
+    ANativeWindow_unlockAndPost(g_native_window);
+    pthread_mutex_unlock(&g_win_mutex);
+    return JNI_TRUE;
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeCall(
     JNIEnv *env,
