@@ -57,59 +57,6 @@ import java.io.PrintStream
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
-data class GameEntry(
-    val name: String,
-    val localFile: File?,
-    val safUri: Uri?
-) {
-    val isProject: Boolean get() = name.endsWith("[PROJ]")
-    val ext: String get() = (localFile?.name ?: name).substringAfterLast('.', "").lowercase()
-    val badge: String get() = when {
-        isProject -> "PROJ"
-        ext == "html" || ext == "htm" -> "WEB"
-        ext == "js" -> "JS"
-        ext == "lua" -> "LUA"
-        ext == "c" || ext == "cpp" || ext == "h" -> "C"
-        else -> "PY"
-    }
-    val isWeb: Boolean get() = ext == "html" || ext == "htm" || ext == "js"
-    val isLua: Boolean get() = ext == "lua"
-}
-
-class GameAdapter(
-    private val items: List<GameEntry>,
-    private val onPlay: (GameEntry) -> Unit,
-    private val onEdit: (GameEntry) -> Unit,
-    private val onDelete: (GameEntry) -> Unit
-) : RecyclerView.Adapter<GameAdapter.VH>() {
-
-    class VH(v: View) : RecyclerView.ViewHolder(v) {
-        val badge: TextView = v.findViewById(R.id.gameBadge)
-        val title: TextView = v.findViewById(R.id.gameTitle)
-        val meta: TextView = v.findViewById(R.id.gameMeta)
-        val btnPlay: MaterialButton = v.findViewById(R.id.btnRowPlay)
-        val btnEdit: MaterialButton = v.findViewById(R.id.btnRowEdit)
-        val btnDelete: MaterialButton = v.findViewById(R.id.btnRowDelete)
-    }
-
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_game, parent, false)
-        return VH(view)
-    }
-
-    override fun onBindViewHolder(holder: VH, position: Int) {
-        val entry = items[position]
-        holder.badge.text = entry.badge
-        holder.title.text = entry.name.substringBeforeLast('.')
-        holder.meta.text = if (entry.safUri != null) "${entry.name} • External Folder" else "${entry.name} • Internal"
-        holder.btnPlay.setOnClickListener { onPlay(entry) }
-        holder.btnEdit.setOnClickListener { onEdit(entry) }
-        holder.btnDelete.setOnClickListener { onDelete(entry) }
-    }
-
-    override fun getItemCount(): Int = items.size
-}
-
 class MainActivity : AppCompatActivity() {
 
     companion object {
