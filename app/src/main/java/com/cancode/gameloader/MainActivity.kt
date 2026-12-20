@@ -976,18 +976,42 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyFilter() {
         games.clear()
-        games.addAll(when (activeFilter) {
+        val byType = when (activeFilter) {
             "PY" -> allGames.filter { it.badge == "PY" }
             "WEB" -> allGames.filter { it.isWeb }
             "LUA" -> allGames.filter { it.isLua }
             else -> allGames
-        })
+        }
+        val filtered = if (activeSearchQuery.isBlank()) byType else {
+            byType.filter { it.name.lowercase().contains(activeSearchQuery) }
+        }
+        games.addAll(filtered)
         adapter.notifyDataSetChanged()
         emptyView.visibility = if (games.isEmpty()) View.VISIBLE else View.GONE
         gameRecycler.visibility = if (games.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun loadInternalGames() {
+        // 1. Detect project subfolders containing manifest.json
+        internalGamesDir.listFiles()
+            ?.filter { it.isDirectory }
+            ?.sortedBy { it.name.lowercase() }
+            ?.forEach { dir ->
+                val manifest = File(dir, "manifest.json")
+                if (manifest.exists()) {
+                    try {
+                        val json = org.json.JSONObject(manifest.readText())
+                        val entryName = json.optString("entry", "index.html")
+                        val entryFile = File(dir, entryName)
+                        if (entryFile.exists()) {
+                            val title = json.optString("name", dir.name)
+                            games.add(GameEntry("$title [PROJ]", entryFile, null))
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+
+        // 2. Load top-level standalone scripts via Python runner
         val py = Python.getInstance().getModule("runner")
         py.callAttr("list_games", internalGamesDir.absolutePath)
             .asList()
