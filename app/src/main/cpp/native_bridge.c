@@ -5,10 +5,61 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdint.h>
+#include <android/native_window_jni.h>
 #include "picoc/picoc.h"
 
 static long g_native_ticks = 0;
 static pthread_mutex_t g_picoc_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
+static ANativeWindow *g_native_window = NULL;
+
+JNIEXPORT void JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeSetSurface(
+    JNIEnv *env,
+    jobject thiz,
+    jobject surface
+) {
+    pthread_mutex_lock(&g_win_mutex);
+    if (g_native_window != NULL) {
+        ANativeWindow_release(g_native_window);
+        g_native_window = NULL;
+    }
+    if (surface != NULL) {
+        g_native_window = ANativeWindow_fromSurface(env, surface);
+    }
+    pthread_mutex_unlock(&g_win_mutex);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeBlitClear(
+    JNIEnv *env,
+    jobject thiz,
+    jint argb
+) {
+    pthread_mutex_lock(&g_win_mutex);
+    if (g_native_window == NULL) {
+        pthread_mutex_unlock(&g_win_mutex);
+        return JNI_FALSE;
+    }
+    ANativeWindow_setBuffersGeometry(g_native_window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_Buffer buf;
+    if (ANativeWindow_lock(g_native_window, &buf, NULL) != 0) {
+        pthread_mutex_unlock(&g_win_mutex);
+        return JNI_FALSE;
+    }
+    uint32_t color = (uint32_t)argb;
+    uint32_t *pixels = (uint32_t *)buf.bits;
+    for (int y = 0; y < buf.height; y++) {
+        uint32_t *row = pixels + (y * buf.stride);
+        for (int x = 0; x < buf.width; x++) {
+            row[x] = color;
+        }
+    }
+    ANativeWindow_unlockAndPost(g_native_window);
+    pthread_mutex_unlock(&g_win_mutex);
+    return JNI_TRUE;
+}
 
 JNIEXPORT jstring JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeCall(

@@ -69,6 +69,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private external fun nativeRunC(code: String): String
+    private external fun nativeSetSurface(surface: android.view.Surface?)
+    private external fun nativeBlitClear(argb: Int): Boolean
     internal fun runC(code: String): String = nativeRunC(code)
     external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
@@ -93,6 +95,7 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var playContainer: LinearLayout
     internal lateinit var editContainer: LinearLayout
     internal lateinit var webContainer: FrameLayout
+    internal lateinit var nativeSurface: android.view.SurfaceView
     internal lateinit var gameWebView: WebView
     internal lateinit var gameRecycler: RecyclerView
     internal lateinit var emptyView: TextView
@@ -181,6 +184,29 @@ class MainActivity : AppCompatActivity() {
                         val code = obj.optString("code", "")
                         val out = nativeRunC(code)
                         JSONObject().put("ok", true).put("runtime", "c").put("output", out).toString()
+                    } else if (obj.optString("action") == "native_surface") {
+                        val visible = obj.optBoolean("visible", true)
+                        val transparentWeb = obj.optBoolean("transparent_web", visible)
+                        val clearHex = obj.optString("clear", "")
+                        runOnUiThread {
+                            nativeSurface.visibility = if (visible) View.VISIBLE else View.GONE
+                            gameWebView.setBackgroundColor(
+                                if (transparentWeb) android.graphics.Color.TRANSPARENT
+                                else android.graphics.Color.parseColor("#0f1117")
+                            )
+                        }
+                        val blitted = if (clearHex.isNotBlank()) {
+                            try {
+                                nativeBlitClear(android.graphics.Color.parseColor(clearHex))
+                            } catch (_: Throwable) {
+                                false
+                            }
+                        } else false
+                        JSONObject()
+                            .put("ok", true)
+                            .put("visible", visible)
+                            .put("blitted", blitted)
+                            .toString()
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)
@@ -287,6 +313,19 @@ class MainActivity : AppCompatActivity() {
         playContainer = findViewById(R.id.playContainer)
         editContainer = findViewById(R.id.editContainer)
         webContainer = findViewById(R.id.webContainer)
+        nativeSurface = findViewById<android.view.SurfaceView>(R.id.nativeSurface).apply {
+            holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                    nativeSetSurface(holder.surface)
+                }
+                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+                    nativeSetSurface(holder.surface)
+                }
+                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                    nativeSetSurface(null)
+                }
+            })
+        }
         gameWebView = findViewById<WebView>(R.id.gameWebView).apply {
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             settings.javaScriptEnabled = true
