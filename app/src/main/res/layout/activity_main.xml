@@ -466,6 +466,16 @@
                         android:textSize="10sp" />
 
                     <TextView
+                        android:id="@+id/btnEditorFiles"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="8dp"
+                        android:text="Files"
+                        android:textColor="#38bdf8"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
                         android:id="@+id/btnEditorWrap"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
