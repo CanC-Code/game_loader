@@ -18,6 +18,8 @@ static pthread_mutex_t g_picoc_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
 static ANativeWindow *g_native_window = NULL;
 
+static volatile int g_gl_running = 0;
+
 static inline uint32_t argb_to_rgba_le(uint32_t argb) {
     return (argb & 0xFF00FF00U)
          | ((argb & 0x00FF0000U) >> 16)
@@ -48,7 +50,7 @@ Java_com_cancode_gameloader_MainActivity_nativeBlitClear(
     jint argb
 ) {
     pthread_mutex_lock(&g_win_mutex);
-    if (g_native_window == NULL) {
+    if (g_native_window == NULL || g_gl_running) {
         pthread_mutex_unlock(&g_win_mutex);
         return JNI_FALSE;
     }
@@ -79,7 +81,7 @@ Java_com_cancode_gameloader_MainActivity_nativeDrawBatch(
     jintArray jrects
 ) {
     pthread_mutex_lock(&g_win_mutex);
-    if (g_native_window == NULL) {
+    if (g_native_window == NULL || g_gl_running) {
         pthread_mutex_unlock(&g_win_mutex);
         return JNI_FALSE;
     }
@@ -258,7 +260,8 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
 
     if (PicocPlatformSetExitPoint(&pc) == 0) {
         PicocParse(&pc, "script.c", code, (int)strlen(code), 1, 0, 1, 1);
-        PicocCallMain(&pc, 0, NULL);
+        char *pc_argv[] = { "script.c", NULL };
+        PicocCallMain(&pc, 1, pc_argv);
     }
     PicocCleanup(&pc);
 
@@ -294,7 +297,6 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     return res;
 }
 
-static volatile int g_gl_running = 0;
 static int g_gl_thread_active = 0;
 static pthread_t g_gl_thread;
 
