@@ -1240,7 +1240,11 @@ class MainActivity : AppCompatActivity() {
                     .setTitle(f.name)
                     .setMessage("Path: assets/${f.name}\nSize: ${f.length()} bytes")
                 if (f.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif")) {
-                    val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(f.absolutePath, opts)
+                    var sample = 1
+                    while (opts.outWidth / sample > 512 || opts.outHeight / sample > 512) sample *= 2
+                    val bmp = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
                     if (bmp != null) {
                         val iv = ImageView(this).apply {
                             setImageBitmap(bmp)
