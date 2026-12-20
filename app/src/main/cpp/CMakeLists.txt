@@ -1,11 +1,24 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("gameloader_native")
 
+file(GLOB PICOC_CORE_SRCS "picoc/*.c")
+# Exclude standalone CLI main & non-UNIX platforms
+list(FILTER PICOC_CORE_SRCS EXCLUDE REGEX ".*(picoc\\.c|platform_ffox\\.c|platform_surveyor\\.c|platform_msvc\\.c)$")
+
+file(GLOB PICOC_STDLIB_SRCS "picoc/cstdlib/*.c")
+
 add_library(
     gameloader_native
     SHARED
     native_bridge.c
+    ${PICOC_CORE_SRCS}
+    ${PICOC_STDLIB_SRCS}
 )
 
+target_include_directories(gameloader_native PRIVATE picoc)
+target_compile_definitions(gameloader_native PRIVATE UNIX_HOST)
+target_compile_options(gameloader_native PRIVATE -Wno-everything -fPIC)
+
 find_library(log-lib log)
-target_link_libraries(gameloader_native ${log-lib})
+find_library(m-lib m)
+target_link_libraries(gameloader_native ${log-lib} ${m-lib})

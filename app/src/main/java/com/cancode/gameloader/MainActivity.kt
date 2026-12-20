@@ -121,7 +121,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private external fun nativeCall(payload: String): String
+    private external fun nativeRunC(code: String): String
+    external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
 
     @Suppress("unused")

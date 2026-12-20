@@ -1,6 +1,10 @@
 #include <jni.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include "picoc/picoc.h"
 
 static long g_native_ticks = 0;
 
@@ -40,4 +44,71 @@ Java_com_cancode_gameloader_MainActivity_nativeTriggerPython(
     if (mid != NULL) {
         (*env)->CallVoidMethod(env, thiz, mid, jpayload);
     }
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeRunC(
+    JNIEnv *env,
+    jobject thiz,
+    jstring jcode
+) {
+    const char *code = (*env)->GetStringUTFChars(env, jcode, 0);
+    if (!code) {
+        return (*env)->NewStringUTF(env, "Error: null C source");
+    }
+
+    // Redirect stdout & stderr into a pipe so printf() / PicoC errors return to CONSOLE
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        (*env)->ReleaseStringUTFChars(env, jcode, code);
+        return (*env)->NewStringUTF(env, "Error: failed to create output pipe");
+    }
+
+    fflush(stdout);
+    fflush(stderr);
+    int saved_out = dup(STDOUT_FILENO);
+    int saved_err = dup(STDERR_FILENO);
+    dup2(pipefd[1], STDOUT_FILENO);
+    dup2(pipefd[1], STDERR_FILENO);
+    close(pipefd[1]);
+
+    // Initialize PicoC with 256 KB stack/heap (supports structs, pointers, recursion, stdlib)
+    Picoc pc;
+    PicocInitialise(&pc, 256 * 1024);
+    PicocIncludeAllSystemHeaders(&pc);
+
+    if (PicocPlatformSetExitPoint(&pc) == 0) {
+        PicocParse(&pc, "script.c", code, (int)strlen(code), TRUE, FALSE, TRUE, TRUE);
+    }
+    PicocCleanup(&pc);
+
+    fflush(stdout);
+    fflush(stderr);
+    dup2(saved_out, STDOUT_FILENO);
+    dup2(saved_err, STDERR_FILENO);
+    close(saved_out);
+    close(saved_err);
+
+    // Read captured output
+    size_t cap = 4096, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (buf) {
+        ssize_t n;
+        while ((n = read(pipefd[0], buf + len, cap - len - 1)) > 0) {
+            len += (size_t)n;
+            if (cap - len < 512) {
+                cap *= 2;
+                char *tmp = (char *)realloc(buf, cap);
+                if (!tmp) break;
+                buf = tmp;
+            }
+        }
+        buf[len] = '\0';
+    }
+    close(pipefd[0]);
+    (*env)->ReleaseStringUTFChars(env, jcode, code);
+
+    jstring res = (*env)->NewStringUTF(env, (buf && len > 0) ? buf : "(C exited with no output)");
+    if (buf) free(buf);
+    return res;
 }
