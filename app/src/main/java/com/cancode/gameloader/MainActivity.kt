@@ -1082,10 +1082,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveEditorScript(runAfter: Boolean) {
         val rawName = editFileName.text.toString().trim()
+        val lastSegment = rawName.substringAfterLast('/')
         val fileName = when {
-            rawName.isEmpty() -> "script_${System.currentTimeMillis()}.py"
-            rawName.substringAfterLast('.', "").lowercase() in supportedExts -> rawName
-            else -> "$rawName.py"
+            rawName.isEmpty() -> "script_${System.currentTimeMillis()}.$editorLang"
+            lastSegment.contains('.') && lastSegment.substringAfterLast('.').isNotEmpty() -> rawName
+            else -> "$rawName.$editorLang"
         }
         val code = editCodeArea.text.toString()
 
@@ -1101,11 +1102,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 GameEntry(fileName, null, target.uri)
             } else {
-                val fallback = File(internalGamesDir, fileName).apply { writeText(code) }
+                val fallback = File(internalGamesDir, fileName).apply { parentFile?.mkdirs(); writeText(code) }
                 GameEntry(fileName, fallback, null)
             }
         } else {
-            val file = File(internalGamesDir, fileName).apply { writeText(code) }
+            val file = File(internalGamesDir, fileName).apply { parentFile?.mkdirs(); writeText(code) }
             GameEntry(fileName, file, null)
         }
 
