@@ -324,13 +324,18 @@ class MainActivity : AppCompatActivity() {
                         }
                     } else if (obj.optString("action") == "gl_mesh") {
                         val rel = obj.optString("path", "").trim()
-                        val target = File(currentGameDir ?: filesDir, rel).canonicalFile
-                        val root = (currentGameDir ?: filesDir).canonicalFile
-                        if (rel.isEmpty() || !target.path.startsWith(root.path + File.separator) || !target.isFile) {
-                            JSONObject().put("ok", false).put("error", "invalid mesh path").toString()
+                        if (currentWebDir.isBlank() || rel.isEmpty()) {
+                            JSONObject().put("ok", false).put("error", "missing cartridge or path").toString()
                         } else {
-                            val ok = nativeLoadGlMesh(target.absolutePath)
-                            JSONObject().put("ok", ok).put("runtime", "gles3").put("mesh", rel).toString()
+                            val baseDir = File(currentWebDir).canonicalFile
+                            val basePrefix = baseDir.path + File.separator
+                            val target = File(baseDir, rel).canonicalFile
+                            if (!target.path.startsWith(basePrefix) || !target.exists() || !target.isFile) {
+                                JSONObject().put("ok", false).put("error", "asset not found or outside cartridge").toString()
+                            } else {
+                                val ok = nativeLoadGlMesh(target.absolutePath)
+                                JSONObject().put("ok", ok).put("runtime", "gles3").put("mesh", rel).toString()
+                            }
                         }
                     } else if (obj.optString("action") == "gltf_inspect") {
                         val rel = obj.optString("path", "")
