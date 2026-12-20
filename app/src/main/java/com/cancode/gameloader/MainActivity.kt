@@ -4,6 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import java.util.concurrent.ConcurrentHashMap
+import android.text.style.ForegroundColorSpan
+import android.view.HapticFeedbackConstants
+import android.content.pm.ActivityInfo
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.Spannable
@@ -155,6 +159,7 @@ class MainActivity : AppCompatActivity() {
     private var ignoreUndoPush = false
     private var isAutoIndenting = false
     private var lastDiagLine: Int = 1
+    private val sharedKv = ConcurrentHashMap<String, String>()
     private val validateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var validateRunnable: Runnable? = null
     private val executor = Executors.newSingleThreadExecutor()
@@ -171,7 +176,31 @@ class MainActivity : AppCompatActivity() {
             scheduler.submit("bridge", TaskScheduler.Priority.HIGH) {
                 val reply = try {
                     val obj = JSONObject(jsonPayload)
-                    if (obj.optString("action") == "native") {
+                    if (obj.optString("action") == "kv_set") {
+                        sharedKv[obj.optString("key")] = obj.optString("value")
+                        JSONObject().put("ok", true).toString()
+                    } else if (obj.optString("action") == "kv_get") {
+                        val k = obj.optString("key")
+                        JSONObject().put("ok", true).put("key", k).put("value", sharedKv[k] ?: "").toString()
+                    } else if (obj.optString("action") == "kv_del") {
+                        sharedKv.remove(obj.optString("key"))
+                        JSONObject().put("ok", true).toString()
+                    } else if (obj.optString("action") == "kv_all") {
+                        val m = JSONObject()
+                        sharedKv.forEach { (k, v) -> m.put(k, v) }
+                        JSONObject().put("ok", true).put("data", m).toString()
+                    } else if (obj.optString("action") == "device") {
+                        val cmd = obj.optString("cmd")
+                        runOnUiThread {
+                            when (cmd) {
+                                "vibrate" -> window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                "landscape" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                "portrait" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                "sensor" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            }
+                        }
+                        JSONObject().put("ok", true).put("cmd", cmd).toString()
+                    } else if (obj.optString("action") == "native") {
                         nativeCall(obj.optString("data", "ping"))
                     } else if (obj.optString("action") == "schedule") {
                         val sub = obj.optString("task", "{}")
@@ -639,6 +668,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.nav_import -> importLauncher.launch(arrayOf("*/*"))
                 R.id.nav_import_zip -> zipLauncher.launch(arrayOf("application/zip", "*/*"))
                 R.id.nav_import_asset -> assetLauncher.launch(arrayOf("*/*"))
+                R.id.nav_browse_assets -> showAssetsDialog()
                 R.id.nav_set_folder -> folderPickerLauncher.launch(null)
                 R.id.nav_reset_folder -> {
                     prefs.edit().remove(keyFolderUri).apply()
@@ -1178,6 +1208,101 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Throwable) {
             outputView.text = "Asset import error: ${e.message}"
+        }
+    }
+
+    private fun showAssetsDialog() {
+        val assetsDir = File(internalGamesDir, "assets").apply { mkdirs() }
+        val files = assetsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
+        if (files.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Assets Folder")
+                .setMessage("No assets imported yet. Use Drawer → Import Asset.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val names = files.map { "${it.name} (${it.length() / 1024} KB)" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Assets (${files.size})")
+            .setItems(names) { _, which ->
+                val f = files[which]
+                AlertDialog.Builder(this)
+                    .setTitle(f.name)
+                    .setMessage("Path: assets/${f.name}\nSize: ${f.length()} bytes")
+                    .setPositiveButton("Insert Path") { _, _ ->
+                        val ext = f.extension.lowercase()
+                        val snippet = when (ext) {
+                            "png", "jpg", "jpeg", "webp", "gif" -> "<img src=\"assets/${f.name}\">"
+                            "mp3", "wav", "ogg" -> "new Audio(\"assets/${f.name}\").play();"
+                            else -> "assets/${f.name}"
+                        }
+                        outputView.text = "Snippet: $snippet"
+                        if (editCodeArea.visibility == View.VISIBLE) {
+                            val pos = editCodeArea.selectionStart.coerceAtLeast(0)
+                            editCodeArea.text.insert(pos, snippet)
+                        }
+                    }
+                    .setNegativeButton("Delete") { _, _ ->
+                        f.delete()
+                        outputView.text = "Deleted asset: ${f.name}"
+                    }
+                    .setNeutralButton("Close", null)
+                    .show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    @Suppress("unused")
+    private fun launchCartridgeManifest(dir: File): Boolean {
+        val mf = File(dir, "manifest.json")
+        if (!mf.exists()) return false
+        return try {
+            val obj = JSONObject(mf.readText())
+            when (obj.optString("orientation", "").lowercase()) {
+                "landscape" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                "portrait" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            val entry = File(dir, obj.optString("entry", "index.html"))
+            if (entry.exists()) {
+                outputView.text = "Loaded cartridge '${obj.optString("name", dir.name)}' → ${entry.name}"
+                true
+            } else {
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @Suppress("unused")
+    private fun applySyntaxHighlight(editable: android.text.Editable, lang: String) {
+        editable.getSpans(0, editable.length, ForegroundColorSpan::class.java)
+            .forEach { editable.removeSpan(it) }
+        val text = editable.toString()
+        val kwRegex = when (lang) {
+            "py" -> Regex("\\b(def|class|if|elif|else|for|while|return|import|from|try|except|with|as|True|False|None)\\b")
+            "lua" -> Regex("\\b(local|function|if|then|elseif|else|for|while|do|end|return|true|false|nil)\\b")
+            else -> Regex("\\b(let|const|var|function|if|else|for|while|return|true|false|null|new)\\b")
+        }
+        val kwColor = android.graphics.Color.parseColor("#c792ea")
+        val strColor = android.graphics.Color.parseColor("#c3e88d")
+        val comColor = android.graphics.Color.parseColor("#546e7a")
+
+        kwRegex.findAll(text).forEach {
+            editable.setSpan(ForegroundColorSpan(kwColor), it.range.first, it.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        Regex("(\"[^\"\\n]*\"|'[^'\\n]*')").findAll(text).forEach {
+            editable.setSpan(ForegroundColorSpan(strColor), it.range.first, it.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        val comRegex = when (lang) {
+            "py" -> Regex("#[^\\n]*")
+            "lua" -> Regex("--[^\\n]*")
+            else -> Regex("//[^\\n]*")
+        }
+        comRegex.findAll(text).forEach {
+            editable.setSpan(ForegroundColorSpan(comColor), it.range.first, it.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 }

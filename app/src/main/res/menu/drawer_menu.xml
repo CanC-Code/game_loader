@@ -2,7 +2,8 @@
     <item android:id="@+id/nav_play" android:title="Play Mode (Library)" />
     <item android:id="@+id/nav_edit" android:title="Edit Mode (Code Editor)" />
     <item android:id="@+id/nav_templates" android:title="Add Starter Templates" />
-    <item android:id="@+id/nav_import_asset" android:title="Import Asset (Image / Audio / .glb)" />
+    <item android:id="@+id/nav_import_asset"
+    <item android:id="@+id/nav_browse_assets" android:title="Browse / Manage Assets" /> android:title="Import Asset (Image / Audio / .glb)" />
     <item android:id="@+id/nav_import_zip" android:title="Import .zip Cartridge" />
     <item android:id="@+id/nav_import" android:title="Import Script / App (.py .html .js .lua)" />
     <item android:id="@+id/nav_set_folder" android:title="Set Games Folder" />
