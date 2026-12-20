@@ -530,7 +530,11 @@ class MainActivity : AppCompatActivity() {
         fun setEditorLanguage(lang: String, renameExtension: Boolean) {
             editorLang = lang
             langButtons.forEach { (k, b) ->
-                b.setTextColor(getColor(if (k == lang) R.color.accent_secondary else R.color.text_secondary))
+                val active = (k == lang)
+                b.setTextColor(getColor(if (active) R.color.accent_secondary else R.color.text_secondary))
+                b.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                    android.graphics.Color.parseColor(if (active) "#2d2f45" else "#00000000")
+                )
             }
             if (renameExtension) {
                 val cur = editFileName.text.toString().trim()
@@ -545,6 +549,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "// Code..."
             }
             rebuildSymbolBar(lang)
+            editCodeArea.text?.let { applySyntaxHighlight(it, lang) }
             updateEditorStats()
         }
 
@@ -600,9 +605,11 @@ class MainActivity : AppCompatActivity() {
                                     .forEach { editable.removeSpan(it) }
                             }
                             if (ok) {
+                                if (editable != null) applySyntaxHighlight(editable, langSnapshot)
                                 diag.text = "✓ $msg"
                                 diag.setTextColor(android.graphics.Color.parseColor("#00d4aa"))
                             } else {
+                                if (editable != null) applySyntaxHighlight(editable, langSnapshot)
                                 diag.text = "✗ L$line: $msg  (tap to jump)"
                                 diag.setTextColor(android.graphics.Color.parseColor("#ff6b6b"))
                                 if (editable != null) {
