@@ -99,7 +99,49 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
         }
         val entry = File(dir, obj.optString("entry", "index.html"))
         if (entry.exists()) {
-            outputView.text = "Loaded cartridge '${obj.optString("name", dir.name)}' → ${entry.name}"
+            val name = obj.optString("name", dir.name)
+            val sources = obj.optJSONArray("sources")
+            val cFiles = mutableListOf<File>()
+            val luaFiles = mutableListOf<File>()
+            if (sources != null) {
+                for (i in 0 until sources.length()) {
+                    val rel = sources.optString(i, "")
+                    if (rel.isBlank()) continue
+                    val f = File(dir, rel)
+                    if (!f.exists() || !f.isFile) continue
+                    when (f.extension.lowercase()) {
+                        "c" -> cFiles.add(f)
+                        "lua" -> luaFiles.add(f)
+                    }
+                }
+            }
+            outputView.text = "Loaded cartridge '$name' → ${entry.name} (pre-flight: ${cFiles.size}C, ${luaFiles.size}LUA)"
+            if (cFiles.isNotEmpty() || luaFiles.isNotEmpty()) {
+                executor.submit {
+                    val results = mutableListOf<String>()
+                    for (cf in cFiles) {
+                        val out = try {
+                            nativeCall("preflight:" + cf.name)
+                            val res = evalLua("")
+                            val m = MainActivity::class.java.getDeclaredMethod("nativeRunC", String::class.java)
+                            m.isAccessible = true
+                            (m.invoke(this, cf.readText()) as? String) ?: "(no output)"
+                        } catch (e: Throwable) {
+                            "C err: ${e.message ?: e.javaClass.simpleName}"
+                        }
+                        results.add("C:${cf.name}=>${out.lineSequence().firstOrNull() ?: "ok"}")
+                    }
+                    for (lf in luaFiles) {
+                        val out = evalLua(lf.readText())
+                        results.add("LUA:${lf.name}=>${out.lineSequence().firstOrNull() ?: "ok"}")
+                    }
+                    val summary = results.joinToString(" | ")
+                    sharedKv["cartridge_preflight"] = summary
+                    runOnUiThread {
+                        outputView.text = "[$name] $summary"
+                    }
+                }
+            }
             true
         } else {
             false
