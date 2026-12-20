@@ -158,6 +158,7 @@ class MainActivity : AppCompatActivity() {
     private var replLang: String = "PY"
     private var editorLang: String = "py"
     private val editorUndoStack = ArrayDeque<String>()
+    private val editorRedoStack = ArrayDeque<String>()
     private var ignoreUndoPush = false
     private var isAutoIndenting = false
     private var lastDiagLine: Int = 1
@@ -639,7 +640,36 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        findViewById<TextView>(R.id.btnEditorTemplate).setOnClickListener {
+            val tpl = when (editorLang) {
+                "py" -> "def main():\n    print(\"Hello from Python 3.11!\")\n\nif __name__ == \"__main__\":\n    main()\n"
+                "html" -> "<!DOCTYPE html>\n<html>\n<body style=\"margin:0;background:#0d111a;color:#00d4aa;font-family:monospace;padding:16px\">\n  <h2>HTML5 Canvas Ready</h2>\n  <canvas id=\"c\" width=\"320\" height=\"200\" style=\"border:1px solid #00d4aa\"></canvas>\n  <script>\n    const ctx = document.getElementById('c').getContext('2d');\n    ctx.fillStyle = '#c792ea';\n    ctx.fillRect(40, 40, 80, 80);\n  </script>\n</body>\n</html>\n"
+                "js" -> "console.log('JS runtime ready');\nlet score = 0;\nfunction add(pts) { score += pts; return score; }\nconsole.log('Score:', add(10));\n"
+                "lua" -> "local function greet(name)\n  print('Hello from Lua, ' .. name)\nend\n\ngreet('Game Loader')\n"
+                else -> ""
+            }
+            if (tpl.isNotEmpty()) {
+                editorUndoStack.addLast(editCodeArea.text.toString())
+                editCodeArea.setText(tpl)
+                editCodeArea.setSelection(tpl.length)
+            }
+        }
+
+        findViewById<TextView>(R.id.btnEditorRedo).setOnClickListener {
+            if (editorRedoStack.isNotEmpty()) {
+                ignoreUndoPush = true
+                editorUndoStack.addLast(editCodeArea.text.toString())
+                val next = editorRedoStack.removeLast()
+                editCodeArea.setText(next)
+                editCodeArea.setSelection(next.length)
+                ignoreUndoPush = false
+            }
+        }
+
         findViewById<TextView>(R.id.btnEditorUndo).setOnClickListener {
+            if (editorUndoStack.isNotEmpty()) {
+                editorRedoStack.addLast(editCodeArea.text.toString())
+            }
             if (editorUndoStack.isNotEmpty()) {
                 ignoreUndoPush = true
                 val prev = editorUndoStack.removeLast()

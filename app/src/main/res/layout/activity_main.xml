@@ -437,6 +437,26 @@
                         android:textSize="10sp" />
 
                     <TextView
+                        android:id="@+id/btnEditorTemplate"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="8dp"
+                        android:text="Template"
+                        android:textColor="#c792ea"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnEditorRedo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="8dp"
+                        android:text="Redo"
+                        android:textColor="@color/accent_secondary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
                         android:id="@+id/btnEditorUndo"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
