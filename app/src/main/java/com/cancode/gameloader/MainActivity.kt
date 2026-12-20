@@ -62,11 +62,14 @@ data class GameEntry(
     val localFile: File?,
     val safUri: Uri?
 ) {
-    val ext: String get() = name.substringAfterLast('.', "").lowercase()
-    val badge: String get() = when (ext) {
-        "html", "htm" -> "WEB"
-        "js" -> "JS"
-        "lua" -> "LUA"
+    val isProject: Boolean get() = name.endsWith("[PROJ]")
+    val ext: String get() = (localFile?.name ?: name).substringAfterLast('.', "").lowercase()
+    val badge: String get() = when {
+        isProject -> "PROJ"
+        ext == "html" || ext == "htm" -> "WEB"
+        ext == "js" -> "JS"
+        ext == "lua" -> "LUA"
+        ext == "c" || ext == "cpp" || ext == "h" -> "C"
         else -> "PY"
     }
     val isWeb: Boolean get() = ext == "html" || ext == "htm" || ext == "js"
@@ -159,6 +162,7 @@ class MainActivity : AppCompatActivity() {
     private val allGames = mutableListOf<GameEntry>()
     private var activeFilter: String = "ALL"
     private var replLang: String = "PY"
+    private var applyEditorLang: ((String, Boolean) -> Unit)? = null
     private var editorLang: String = "py"
     private val editorUndoStack = ArrayDeque<String>()
     private val editorRedoStack = ArrayDeque<String>()
@@ -741,6 +745,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         refreshEditorFileTabs()
+        applyEditorLang = { l, r -> setEditorLanguage(l, r) }
         setEditorLanguage("py", renameExtension = false)
 
         findViewById<NavigationView>(R.id.navView).setNavigationItemSelectedListener { item ->
@@ -1469,7 +1474,7 @@ class MainActivity : AppCompatActivity() {
                     editCodeArea.setText(file.readText())
                     val ext = file.extension.lowercase()
                     if (ext in setOf("py", "html", "js", "lua")) {
-                        editorLang = ext
+                        applyEditorLang?.invoke(ext, false) ?: run { editorLang = ext }
                     }
                 }
             }
