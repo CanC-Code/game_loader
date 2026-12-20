@@ -327,6 +327,13 @@ static uint16_t *g_gl_mesh_idx = NULL;
 static size_t g_gl_mesh_idx_count = 0;
 static volatile int g_gl_mesh_dirty = 0;
 
+/* Impact shockwave uniforms & lightweight debris instance table (mutex-guarded) */
+static float g_gl_impact_pos[3] = { 0.0f, 0.0f, 0.0f };
+static float g_gl_impact_age = 999.0f;
+#define MAX_GL_INSTANCES 64
+static float g_gl_instances[MAX_GL_INSTANCES * 4]; /* x, y, z, scale */
+static int g_gl_instance_count = 0;
+
 /* Minimal JSON integer lookup: finds "key": <int> inside a slice */
 static int glb_find_int(const char *start, const char *end, const char *key, int *out) {
     const char *p = start;
@@ -650,12 +657,41 @@ static void *gl_render_thread(void *arg) {
             GLint u_mvp = glGetUniformLocation(prog, "u_mvp");
             GLint u_time = glGetUniformLocation(prog, "u_time");
             GLint u_res = glGetUniformLocation(prog, "u_res");
+            GLint u_imp_pos = glGetUniformLocation(prog, "u_impact_pos");
+            GLint u_imp_age = glGetUniformLocation(prog, "u_impact_time");
+            float imp_x, imp_y, imp_z, imp_age;
+            int inst_cnt;
+            float inst_local[MAX_GL_INSTANCES * 4];
+            pthread_mutex_lock(&g_gl_state_mutex);
+            imp_x = g_gl_impact_pos[0]; imp_y = g_gl_impact_pos[1]; imp_z = g_gl_impact_pos[2];
+            imp_age = g_gl_impact_age;
+            g_gl_impact_age += 0.0166f;
+            inst_cnt = g_gl_instance_count;
+            if (inst_cnt > 0) {
+                memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 4 * sizeof(float));
+            }
+            pthread_mutex_unlock(&g_gl_state_mutex);
+
             if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
             if (u_time >= 0) glUniform1f(u_time, t);
             if (u_res >= 0) glUniform2f(u_res, (float)w, (float)h);
+            if (u_imp_pos >= 0) glUniform3f(u_imp_pos, imp_x, imp_y, imp_z);
+            if (u_imp_age >= 0) glUniform1f(u_imp_age, imp_age);
 
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
+            for (int ii = 0; ii < inst_cnt; ii++) {
+                float ix = inst_local[ii * 4 + 0];
+                float iy = inst_local[ii * 4 + 1];
+                float iz = inst_local[ii * 4 + 2];
+                float is = inst_local[ii * 4 + 3];
+                float imodel[16], imvp[16];
+                mat4_model(imodel, t * 1.3f + (float)ii, t * 0.9f + (float)ii * 0.7f, 0.0f, is);
+                imodel[12] = ix; imodel[13] = iy; imodel[14] = iz;
+                mat4_mul(imvp, vp, imodel);
+                if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, imvp);
+                glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
+            }
             glBindVertexArray(0);
         }
 
@@ -879,6 +915,87 @@ Java_com_cancode_gameloader_MainActivity_nativeLoadGlMesh(
     g_gl_mesh_idx = indices;
     g_gl_mesh_idx_count = (size_t)idx_cnt;
     g_gl_mesh_dirty = 1;
+    pthread_mutex_unlock(&g_gl_state_mutex);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeDeformGlMesh(
+    JNIEnv *env, jobject thiz,
+    jfloat cx, jfloat cy, jfloat cz,
+    jfloat radius, jfloat depth
+) {
+    (void)env; (void)thiz;
+    if (radius <= 0.001f) return JNI_FALSE;
+    pthread_mutex_lock(&g_gl_state_mutex);
+    g_gl_impact_pos[0] = cx;
+    g_gl_impact_pos[1] = cy;
+    g_gl_impact_pos[2] = cz;
+    g_gl_impact_age = 0.0f;
+
+    if (!g_gl_mesh_verts || !g_gl_mesh_idx || g_gl_mesh_vert_count == 0 || g_gl_mesh_idx_count == 0) {
+        pthread_mutex_unlock(&g_gl_state_mutex);
+        return JNI_FALSE;
+    }
+
+    float rim_r = radius * 1.35f;
+    for (size_t i = 0; i < g_gl_mesh_vert_count; i++) {
+        float vx = g_gl_mesh_verts[i * 6 + 0];
+        float vy = g_gl_mesh_verts[i * 6 + 1];
+        float vz = g_gl_mesh_verts[i * 6 + 2];
+        float dx = vx - cx;
+        float dz = vz - cz;
+        float d = sqrtf(dx * dx + dz * dz);
+        if (d < radius) {
+            float u = 1.0f - (d / radius);
+            g_gl_mesh_verts[i * 6 + 1] = vy - depth * u * u;
+        } else if (d < rim_r) {
+            float u = 1.0f - fabsf(d - (radius + rim_r) * 0.5f) / ((rim_r - radius) * 0.5f);
+            if (u > 0.0f) g_gl_mesh_verts[i * 6 + 1] = vy + (depth * 0.28f) * u;
+        }
+        g_gl_mesh_verts[i * 6 + 3] = 0.0f;
+        g_gl_mesh_verts[i * 6 + 4] = 0.0f;
+        g_gl_mesh_verts[i * 6 + 5] = 0.0f;
+    }
+
+    for (size_t i = 0; i + 2 < g_gl_mesh_idx_count; i += 3) {
+        uint16_t i0 = g_gl_mesh_idx[i], i1 = g_gl_mesh_idx[i + 1], i2 = g_gl_mesh_idx[i + 2];
+        if (i0 >= g_gl_mesh_vert_count || i1 >= g_gl_mesh_vert_count || i2 >= g_gl_mesh_vert_count) continue;
+        float ax = g_gl_mesh_verts[i1*6+0] - g_gl_mesh_verts[i0*6+0];
+        float ay = g_gl_mesh_verts[i1*6+1] - g_gl_mesh_verts[i0*6+1];
+        float az = g_gl_mesh_verts[i1*6+2] - g_gl_mesh_verts[i0*6+2];
+        float bx = g_gl_mesh_verts[i2*6+0] - g_gl_mesh_verts[i0*6+0];
+        float by = g_gl_mesh_verts[i2*6+1] - g_gl_mesh_verts[i0*6+1];
+        float bz = g_gl_mesh_verts[i2*6+2] - g_gl_mesh_verts[i0*6+2];
+        float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        g_gl_mesh_verts[i0*6+3] += nx; g_gl_mesh_verts[i0*6+4] += ny; g_gl_mesh_verts[i0*6+5] += nz;
+        g_gl_mesh_verts[i1*6+3] += nx; g_gl_mesh_verts[i1*6+4] += ny; g_gl_mesh_verts[i1*6+5] += nz;
+        g_gl_mesh_verts[i2*6+3] += nx; g_gl_mesh_verts[i2*6+4] += ny; g_gl_mesh_verts[i2*6+5] += nz;
+    }
+
+    g_gl_mesh_dirty = 1;
+    pthread_mutex_unlock(&g_gl_state_mutex);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
+    JNIEnv *env, jobject thiz, jfloatArray jdata
+) {
+    (void)thiz;
+    pthread_mutex_lock(&g_gl_state_mutex);
+    if (!jdata) {
+        g_gl_instance_count = 0;
+        pthread_mutex_unlock(&g_gl_state_mutex);
+        return JNI_TRUE;
+    }
+    jsize len = (*env)->GetArrayLength(env, jdata);
+    int cnt = len / 4;
+    if (cnt > MAX_GL_INSTANCES) cnt = MAX_GL_INSTANCES;
+    if (cnt > 0) {
+        (*env)->GetFloatArrayRegion(env, jdata, 0, cnt * 4, g_gl_instances);
+    }
+    g_gl_instance_count = cnt;
     pthread_mutex_unlock(&g_gl_state_mutex);
     return JNI_TRUE;
 }

@@ -78,6 +78,8 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeGetSurfaceSize(): String
     private external fun nativeSetGlShader(vert: String?, frag: String?): Boolean
     private external fun nativeLoadGlMesh(path: String): Boolean
+    private external fun nativeDeformGlMesh(cx: Float, cy: Float, cz: Float, radius: Float, depth: Float): Boolean
+    private external fun nativeSetGlInstances(data: FloatArray?): Boolean
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
@@ -289,6 +291,36 @@ class MainActivity : AppCompatActivity() {
                                     .put("size", target.length())
                                     .toString()
                             }
+                        }
+                    } else if (obj.optString("action") == "gl_deform") {
+                        val ok = nativeDeformGlMesh(
+                            obj.optDouble("x", 0.0).toFloat(),
+                            obj.optDouble("y", 0.0).toFloat(),
+                            obj.optDouble("z", 0.0).toFloat(),
+                            obj.optDouble("radius", 1.2).toFloat(),
+                            obj.optDouble("depth", 0.45).toFloat()
+                        )
+                        JSONObject().put("ok", ok).put("runtime", "gles3").put("deformed", ok).toString()
+                    } else if (obj.optString("action") == "gl_instances") {
+                        val arr = obj.optJSONArray("items")
+                        if (arr == null || arr.length() == 0) {
+                            nativeSetGlInstances(null)
+                            JSONObject().put("ok", true).put("count", 0).toString()
+                        } else {
+                            val n = minOf(arr.length(), 64)
+                            val buf = FloatArray(n * 4)
+                            var k = 0
+                            for (i in 0 until n) {
+                                val it = arr.optJSONArray(i) ?: continue
+                                if (it.length() < 4) continue
+                                buf[k++] = it.optDouble(0, 0.0).toFloat()
+                                buf[k++] = it.optDouble(1, 0.0).toFloat()
+                                buf[k++] = it.optDouble(2, 0.0).toFloat()
+                                buf[k++] = it.optDouble(3, 0.25).toFloat()
+                            }
+                            val payload = if (k == buf.size) buf else buf.copyOf(k)
+                            nativeSetGlInstances(payload)
+                            JSONObject().put("ok", true).put("count", k / 4).toString()
                         }
                     } else if (obj.optString("action") == "gl_mesh") {
                         val rel = obj.optString("path", "").trim()
