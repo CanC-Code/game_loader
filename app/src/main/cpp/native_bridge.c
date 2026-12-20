@@ -54,9 +54,13 @@ Java_com_cancode_gameloader_MainActivity_nativeBlitClear(
         pthread_mutex_unlock(&g_win_mutex);
         return JNI_FALSE;
     }
-    ANativeWindow_setBuffersGeometry(g_native_window, 0, 0, WINDOW_FORMAT_RGBA_8888);
     ANativeWindow_Buffer buf;
     if (ANativeWindow_lock(g_native_window, &buf, NULL) != 0) {
+        pthread_mutex_unlock(&g_win_mutex);
+        return JNI_FALSE;
+    }
+    if (buf.bits == NULL || buf.width <= 0 || buf.height <= 0 || buf.stride < buf.width) {
+        ANativeWindow_unlockAndPost(g_native_window);
         pthread_mutex_unlock(&g_win_mutex);
         return JNI_FALSE;
     }
@@ -85,9 +89,13 @@ Java_com_cancode_gameloader_MainActivity_nativeDrawBatch(
         pthread_mutex_unlock(&g_win_mutex);
         return JNI_FALSE;
     }
-    ANativeWindow_setBuffersGeometry(g_native_window, 0, 0, WINDOW_FORMAT_RGBA_8888);
     ANativeWindow_Buffer buf;
     if (ANativeWindow_lock(g_native_window, &buf, NULL) != 0) {
+        pthread_mutex_unlock(&g_win_mutex);
+        return JNI_FALSE;
+    }
+    if (buf.bits == NULL || buf.width <= 0 || buf.height <= 0 || buf.stride < buf.width) {
+        ANativeWindow_unlockAndPost(g_native_window);
         pthread_mutex_unlock(&g_win_mutex);
         return JNI_FALSE;
     }
@@ -112,10 +120,13 @@ Java_com_cancode_gameloader_MainActivity_nativeDrawBatch(
                     int rw = data[i + 2];
                     int rh = data[i + 3];
                     uint32_t col = argb_to_rgba_le((uint32_t)data[i + 4]);
+                    if (rw <= 0 || rh <= 0) continue;
                     int x0 = rx < 0 ? 0 : rx;
                     int y0 = ry < 0 ? 0 : ry;
+                    if (x0 >= buf.width || y0 >= buf.height) continue;
                     int x1 = rx + rw;
                     int y1 = ry + rh;
+                    if (x1 <= x0 || y1 <= y0) continue;
                     if (x1 > buf.width) x1 = buf.width;
                     if (y1 > buf.height) y1 = buf.height;
                     for (int y = y0; y < y1; y++) {
