@@ -703,6 +703,16 @@ class MainActivity : AppCompatActivity() {
             editCodeArea.setSelection(pos.coerceIn(0, txt.length))
         }
 
+        editCodeArea.isEnabled = true
+        editCodeArea.isFocusable = true
+        editCodeArea.isFocusableInTouchMode = true
+        editCodeArea.isCursorVisible = true
+        editCodeArea.setOnClickListener {
+            editCodeArea.requestFocus()
+            val imm = getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.showSoftInput(editCodeArea, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+
         editCodeArea.setOnScrollChangeListener { _, _, scrollY, _, _ ->
             findViewById<TextView>(R.id.editorLineNumbers).scrollTo(0, scrollY)
         }
