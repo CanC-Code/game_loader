@@ -87,29 +87,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topBar: LinearLayout
     private lateinit var folderBanner: LinearLayout
     private lateinit var folderPathText: TextView
-    private lateinit var schedulerStatusText: TextView
-    private lateinit var scheduler: TaskScheduler
-    private lateinit var playContainer: LinearLayout
-    private lateinit var editContainer: LinearLayout
-    private lateinit var webContainer: FrameLayout
-    private lateinit var gameWebView: WebView
+    internal lateinit var schedulerStatusText: TextView
+    internal lateinit var scheduler: TaskScheduler
+    internal lateinit var playContainer: LinearLayout
+    internal lateinit var editContainer: LinearLayout
+    internal lateinit var webContainer: FrameLayout
+    internal lateinit var gameWebView: WebView
     private lateinit var gameRecycler: RecyclerView
     private lateinit var emptyView: TextView
     internal lateinit var outputView: TextView
-    private lateinit var consoleInput: EditText
+    internal lateinit var consoleInput: EditText
     internal lateinit var editFileName: EditText
     internal lateinit var editCodeArea: EditText
     private lateinit var btnExitFullscreen: ImageButton
-    private lateinit var btnModePlay: MaterialButton
-    private lateinit var btnModeEdit: MaterialButton
+    internal lateinit var btnModePlay: MaterialButton
+    internal lateinit var btnModeEdit: MaterialButton
 
     internal lateinit var internalGamesDir: File
-    private lateinit var cacheRunDir: File
+    internal lateinit var cacheRunDir: File
     private lateinit var adapter: GameAdapter
     private val games = mutableListOf<GameEntry>()
     private val allGames = mutableListOf<GameEntry>()
     private var activeFilter: String = "ALL"
-    private var replLang: String = "PY"
+    internal var replLang: String = "PY"
     private var applyEditorLang: ((String, Boolean) -> Unit)? = null
     internal var editorLang: String = "py"
     private val editorUndoStack = ArrayDeque<String>()
@@ -117,17 +117,17 @@ class MainActivity : AppCompatActivity() {
     private var ignoreUndoPush = false
     private var isAutoIndenting = false
     private var lastDiagLine: Int = 1
-    private val sharedKv = ConcurrentHashMap<String, String>()
+    internal val sharedKv = ConcurrentHashMap<String, String>()
     internal var previewPlayer: MediaPlayer? = null
     internal val expandedDirs = mutableSetOf<String>()
     internal var currentEditingFile: File? = null
     private var activeSearchQuery: String = "" 
     private val validateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var validateRunnable: Runnable? = null
-    private val executor = Executors.newSingleThreadExecutor()
-    private var currentTask: Future<*>? = null
-    private var currentWebDir: String = ""
-    private val supportedExts = setOf("py", "html", "htm", "js", "lua")
+    internal val executor = Executors.newSingleThreadExecutor()
+    internal var currentTask: Future<*>? = null
+    internal var currentWebDir: String = ""
+    internal val supportedExts = setOf("py", "html", "htm", "js", "lua")
 
     private val prefs by lazy { getSharedPreferences("game_loader_prefs", MODE_PRIVATE) }
     private val keyFolderUri = "custom_folder_uri"
@@ -725,159 +725,14 @@ class MainActivity : AppCompatActivity() {
         refreshList()
     }
 
-    private fun evalLua(code: String): String {
-        return try {
-            val buf = ByteArrayOutputStream()
-            val ps = PrintStream(buf)
-            val globals = JsePlatform.standardGlobals()
-            globals.STDOUT = ps
-            globals.STDERR = ps
-            val chunk = globals.load(code)
-            val res = chunk.call()
-            ps.flush()
-            val printed = buf.toString("UTF-8")
-            when {
-                printed.isNotEmpty() -> printed
-                !res.isnil() -> res.tojstring()
-                else -> "(ok)"
-            }
-        } catch (e: Throwable) {
-            "Lua error: ${e.message ?: e.javaClass.simpleName}"
-        }
-    }
-
-    private fun runReplInput() {
-        val code = consoleInput.text.toString().trim()
-        if (code.isEmpty()) return
-        consoleInput.setText("")
-        currentTask = executor.submit {
-            if (replLang == "LUA") {
-                val result = evalLua(code)
-                runOnUiThread { outputView.text = "lua> $code\n$result" }
-            } else {
-                val py = Python.getInstance().getModule("runner")
-                val result = py.callAttr("eval_expr", code).toString()
-                runOnUiThread { outputView.text = ">>> $code\n$result" }
-            }
-        }
-    }
-
-    private fun installStarterTemplates() {
-        val pyHello = """
-            import platform
-            print("Hello from Python", platform.python_version())
-            for i in range(1, 6):
-                print(f"Tick {i}/5")
-        """.trimIndent()
-
-        val multiLayerHtml = """
-            <!DOCTYPE html>
-            <html>
-            <head>
-            <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-            <style>
-              body { margin:0; background:#0f1117; overflow:hidden; font-family:monospace; color:#00d4aa; }
-              canvas { position:absolute; inset:0; width:100vw; height:100vh; }
-              #hud { pointer-events:none; }
-            </style>
-            </head>
-            <body>
-            <canvas id="bg"></canvas>
-            <canvas id="world"></canvas>
-            <canvas id="hud"></canvas>
-            <script>
-              const ids = ["bg","world","hud"];
-              const ctx = {};
-              let w, h, x = 80, y = 120, vx = 3.2, vy = 2.6, taps = 0;
-              function resize() {
-                w = window.innerWidth; h = window.innerHeight;
-                ids.forEach(id => {
-                  const c = document.getElementById(id);
-                  c.width = w; c.height = h;
-                  ctx[id] = c.getContext("2d");
-                });
-                ctx.bg.fillStyle = "#0f1117";
-                ctx.bg.fillRect(0, 0, w, h);
-                ctx.bg.strokeStyle = "#1d2230";
-                for (let gx = 0; gx < w; gx += 32) { ctx.bg.beginPath(); ctx.bg.moveTo(gx,0); ctx.bg.lineTo(gx,h); ctx.bg.stroke(); }
-                for (let gy = 0; gy < h; gy += 32) { ctx.bg.beginPath(); ctx.bg.moveTo(0,gy); ctx.bg.lineTo(w,gy); ctx.bg.stroke(); }
-              }
-              window.addEventListener("resize", resize);
-              window.addEventListener("pointerdown", e => { x = e.clientX; y = e.clientY; taps++; });
-              resize();
-              function loop() {
-                ctx.world.clearRect(0, 0, w, h);
-                x += vx; y += vy;
-                if (x < 20 || x > w - 20) vx *= -1;
-                if (y < 20 || y > h - 20) vy *= -1;
-                ctx.world.fillStyle = "#7c5cff";
-                ctx.world.beginPath(); ctx.world.arc(x, y, 20, 0, Math.PI * 2); ctx.world.fill();
-                ctx.hud.clearRect(0, 0, w, h);
-                ctx.hud.fillStyle = "#00d4aa";
-                ctx.hud.font = "16px monospace";
-                ctx.hud.fillText("3-Layer Canvas | Tap to move | Taps: " + taps, 16, 36);
-                requestAnimationFrame(loop);
-              }
-              loop();
-            </script>
-            </body>
-            </html>
-        """.trimIndent()
-
-        val hybridHtml = """
-            <!DOCTYPE html>
-            <html>
-            <head>
-            <meta name="viewport" content="width=device-width,initial-scale=1">
-            <style>
-              body { background:#0f1117; color:#f1f3f9; font-family:monospace; padding:24px; text-align:center; }
-              button { background:#7c5cff; color:#fff; border:none; border-radius:10px; padding:12px 20px; font-size:16px; margin:8px; }
-              pre { background:#090b10; color:#00d4aa; padding:14px; border-radius:10px; text-align:left; overflow:auto; }
-            </style>
-            </head>
-            <body>
-              <h2>Python ↔ JS Hybrid Bridge</h2>
-              <button onclick="send({action:'ping'})">Ping Python</button>
-              <button onclick="send({action:'step',delta:1,input:'tap'})">Step +1 in Python</button>
-              <pre id="log">Waiting for Python...</pre>
-              <script>
-                function send(obj) {
-                  if (window.GameBridge) window.GameBridge.send(JSON.stringify(obj));
-                  else document.getElementById("log").textContent = "GameBridge unavailable";
-                }
-                window.onPyMessage = function(res) {
-                  document.getElementById("log").textContent = JSON.stringify(res, null, 2);
-                };
-              </script>
-            </body>
-            </html>
-        """.trimIndent()
-
-        File(internalGamesDir, "hello_python.py").writeText(pyHello)
-        File(internalGamesDir, "multilayer_canvas.html").writeText(multiLayerHtml)
-        val luaHello = """
-            print("Hello from Lua 5.2 (LuaJ)!")
-            for i = 1, 5 do
-                print("Lua tick " .. i .. "/5")
-            end
-        """.trimIndent()
-
-        File(internalGamesDir, "hybrid_bridge.html").writeText(hybridHtml)
-        File(internalGamesDir, "hello_lua.lua").writeText(luaHello)
-
-        setMode(editMode = false)
-        outputView.text = "Added 4 starter templates:\n• hello_python.py\n• multilayer_canvas.html\n• hybrid_bridge.html\n• hello_lua.lua"
-        refreshList()
-    }
-
-    private fun setMode(editMode: Boolean) {
+    internal fun setMode(editMode: Boolean) {
         playContainer.visibility = if (editMode) View.GONE else View.VISIBLE
         editContainer.visibility = if (editMode) View.VISIBLE else View.GONE
         btnModePlay.setTextColor(getColor(if (editMode) R.color.text_secondary else R.color.text_primary))
         btnModeEdit.setTextColor(getColor(if (editMode) R.color.text_primary else R.color.text_secondary))
     }
 
-    private fun setFullscreen(enabled: Boolean) {
+    internal fun setFullscreen(enabled: Boolean) {
         topBar.visibility = if (enabled) View.GONE else View.VISIBLE
         folderBanner.visibility = if (enabled) View.GONE else View.VISIBLE
         btnExitFullscreen.visibility = if (enabled) View.VISIBLE else View.GONE
@@ -974,60 +829,6 @@ class MainActivity : AppCompatActivity() {
             }
     }
 
-    private fun runEntry(entry: GameEntry) {
-        val fileToRun = when {
-            entry.localFile != null -> entry.localFile
-            entry.safUri != null -> {
-                val dest = File(cacheRunDir, entry.name)
-                contentResolver.openInputStream(entry.safUri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                }
-                dest
-            }
-            else -> return
-        }
-
-        if (entry.isWeb) {
-            currentWebDir = fileToRun.parent ?: internalGamesDir.absolutePath
-            webContainer.visibility = View.VISIBLE
-            if (entry.ext == "js") {
-                val js = fileToRun.readText()
-                val html = "<html><body style='background:#0f1117;color:#00d4aa;font-family:monospace;padding:16px;'><pre id='out'></pre><script>const log=(...a)=>{document.getElementById('out').textContent+=a.join(' ')+'\\n'};console.log=log;try{$js}catch(e){log(e)}</script></body></html>"
-                gameWebView.loadDataWithBaseURL("file://$currentWebDir/", html, "text/html", "UTF-8", null)
-            } else {
-                gameWebView.loadUrl("file://${fileToRun.absolutePath}")
-            }
-            return
-        }
-
-        if (entry.isLua) {
-            outputView.text = "Running ${entry.name} (Lua)..."
-            currentTask = executor.submit {
-                val out = try {
-                    val buf = ByteArrayOutputStream()
-                    val ps = PrintStream(buf)
-                    val globals = JsePlatform.standardGlobals()
-                    globals.STDOUT = ps
-                    globals.STDERR = ps
-                    globals.loadfile(fileToRun.absolutePath).call()
-                    ps.flush()
-                    buf.toString("UTF-8").ifEmpty { "(finished with no output)" }
-                } catch (e: Throwable) {
-                    "Lua error: ${e.message ?: e.javaClass.simpleName}"
-                }
-                runOnUiThread { outputView.text = out }
-            }
-            return
-        }
-
-        outputView.text = "Running ${entry.name}..."
-        currentTask = executor.submit {
-            val py = Python.getInstance().getModule("runner")
-            val result = py.callAttr("run_script", fileToRun.absolutePath).toString()
-            runOnUiThread { outputView.text = result }
-        }
-    }
-
     private fun openInEditor(entry: GameEntry) {
         val content = when {
             entry.localFile != null -> entry.localFile.readText()
@@ -1055,45 +856,6 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
-    }
-
-    private fun saveEditorScript(runAfter: Boolean) {
-        val rawName = editFileName.text.toString().trim()
-        val lastSegment = rawName.substringAfterLast('/')
-        val fileName = when {
-            rawName.isEmpty() -> "script_${System.currentTimeMillis()}.$editorLang"
-            lastSegment.contains('.') && lastSegment.substringAfterLast('.').isNotEmpty() -> rawName
-            else -> "$rawName.$editorLang"
-        }
-        val code = editCodeArea.text.toString()
-
-        val folderUri = getSavedFolderUri()
-        val entry = if (folderUri != null) {
-            val tree = DocumentFile.fromTreeUri(this, folderUri)
-            val existing = tree?.findFile(fileName)
-            val mime = if (fileName.endsWith(".html") || fileName.endsWith(".htm")) "text/html" else "text/plain"
-            val target = existing ?: tree?.createFile(mime, fileName)
-            if (target != null) {
-                contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-                    out.write(code.toByteArray())
-                }
-                GameEntry(fileName, null, target.uri)
-            } else {
-                val fallback = File(internalGamesDir, fileName).apply { parentFile?.mkdirs(); writeText(code) }
-                GameEntry(fileName, fallback, null)
-            }
-        } else {
-            val file = File(internalGamesDir, fileName).apply { parentFile?.mkdirs(); writeText(code) }
-            GameEntry(fileName, file, null)
-        }
-
-        editFileName.setText(fileName)
-        refreshList()
-        outputView.text = "Saved: $fileName"
-        if (runAfter) {
-            setMode(editMode = false)
-            runEntry(entry)
-        }
     }
 
     private fun importScript(uri: Uri) {
