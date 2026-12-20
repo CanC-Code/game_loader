@@ -258,6 +258,7 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
 
     if (PicocPlatformSetExitPoint(&pc) == 0) {
         PicocParse(&pc, "script.c", code, (int)strlen(code), 1, 0, 1, 1);
+        PicocCallMain(&pc, 0, NULL);
     }
     PicocCleanup(&pc);
 
@@ -406,4 +407,16 @@ Java_com_cancode_gameloader_MainActivity_nativeStopGlLoop(JNIEnv *env, jobject t
         pthread_join(g_gl_thread, NULL);
         g_gl_thread_active = 0;
     }
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeGetSurfaceSize(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    pthread_mutex_lock(&g_win_mutex);
+    int w = g_native_window ? ANativeWindow_getWidth(g_native_window) : 0;
+    int h = g_native_window ? ANativeWindow_getHeight(g_native_window) : 0;
+    pthread_mutex_unlock(&g_win_mutex);
+    char out[96];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"w\":%d,\"h\":%d}", w, h);
+    return (*env)->NewStringUTF(env, out);
 }

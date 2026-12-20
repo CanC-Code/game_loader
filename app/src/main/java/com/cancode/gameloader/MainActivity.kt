@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeInspectGltf(path: String): String
     private external fun nativeStartGlLoop(): Boolean
     private external fun nativeStopGlLoop()
+    private external fun nativeGetSurfaceSize(): String
     internal fun runC(code: String): String = nativeRunC(code)
     external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
@@ -305,6 +306,8 @@ class MainActivity : AppCompatActivity() {
                             nativeStopGlLoop()
                             JSONObject().put("ok", true).put("runtime", "gles3").put("running", false).toString()
                         }
+                    } else if (obj.optString("action") == "native_size") {
+                        nativeGetSurfaceSize()
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)
