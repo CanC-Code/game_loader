@@ -456,13 +456,15 @@ static void mat4_mul(float *out, const float *a, const float *b) {
 }
 
 static void mat4_perspective(float *m, float fovy_rad, float aspect, float zn, float zf) {
+    (void)zf;
     float f = 1.0f / tanf(fovy_rad * 0.5f);
     memset(m, 0, 16 * sizeof(float));
     m[0] = f / aspect;
     m[5] = f;
-    m[10] = (zf + zn) / (zn - zf);
+    /* Infinite far-plane projection (epsilon-nudged for ES 3.0 [-1, 1] NDC) */
+    m[10] = -1.0f + 1e-6f;
     m[11] = -1.0f;
-    m[14] = (2.0f * zf * zn) / (zn - zf);
+    m[14] = -2.0f * zn;
 }
 
 static void mat4_model(float *m, float rx, float ry, float rz, float s) {
@@ -501,7 +503,17 @@ static void *gl_render_thread(void *arg) {
         return NULL;
     }
 
-    const EGLint config_attribs[] = {
+    const EGLint config_attribs_24[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 24,
+        EGL_NONE
+    };
+    const EGLint config_attribs_16[] = {
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
         EGL_RED_SIZE, 8,
@@ -513,7 +525,8 @@ static void *gl_render_thread(void *arg) {
     };
     EGLConfig config;
     EGLint num_configs = 0;
-    if (!eglChooseConfig(display, config_attribs, &config, 1, &num_configs) || num_configs < 1) {
+    if ((!eglChooseConfig(display, config_attribs_24, &config, 1, &num_configs) || num_configs < 1) &&
+        (!eglChooseConfig(display, config_attribs_16, &config, 1, &num_configs) || num_configs < 1)) {
         eglTerminate(display);
         ANativeWindow_release(win);
         g_gl_running = 0;
