@@ -512,7 +512,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "// Code..."
             }
             rebuildSymbolBar(lang)
-            editCodeArea.text?.let { applySyntaxHighlight(it, lang) }
+            editCodeArea.text?.let { SyntaxValidator.applySyntaxHighlight(it, lang) }
             updateEditorStats()
         }
 
@@ -558,7 +558,7 @@ class MainActivity : AppCompatActivity() {
                 val langSnapshot = editorLang
                 val r = Runnable {
                     scheduler.submit("lint_$langSnapshot", TaskScheduler.Priority.LOW) {
-                        val (ok, line, msg) = runLiveValidation(codeSnapshot, langSnapshot)
+                        val (ok, line, msg) = SyntaxValidator.runLiveValidation(codeSnapshot, langSnapshot)
                         runOnUiThread {
                             val diag = findViewById<TextView>(R.id.editorDiagText)
                             lastDiagLine = line
@@ -568,11 +568,11 @@ class MainActivity : AppCompatActivity() {
                                     .forEach { editable.removeSpan(it) }
                             }
                             if (ok) {
-                                if (editable != null) applySyntaxHighlight(editable, langSnapshot)
+                                if (editable != null) SyntaxValidator.applySyntaxHighlight(editable, langSnapshot)
                                 diag.text = "✓ $msg"
                                 diag.setTextColor(android.graphics.Color.parseColor("#00d4aa"))
                             } else {
-                                if (editable != null) applySyntaxHighlight(editable, langSnapshot)
+                                if (editable != null) SyntaxValidator.applySyntaxHighlight(editable, langSnapshot)
                                 diag.text = "✗ L$line: $msg  (tap to jump)"
                                 diag.setTextColor(android.graphics.Color.parseColor("#ff6b6b"))
                                 if (editable != null) {
@@ -1152,103 +1152,6 @@ class MainActivity : AppCompatActivity() {
         refreshList()
     }
 
-    private fun runLiveValidation(code: String, lang: String): Triple<Boolean, Int, String> {
-        if (code.isBlank()) return Triple(true, 1, "Empty buffer")
-        return when (lang) {
-            "py" -> {
-                try {
-                    val py = Python.getInstance().getModule("runner")
-                    val raw = py.callAttr("validate_code", code, "py").toString()
-                    val obj = JSONObject(raw)
-                    Triple(
-                        obj.optBoolean("ok", true),
-                        obj.optInt("line", 1),
-                        obj.optString("message", "OK")
-                    )
-                } catch (e: Throwable) {
-                    Triple(false, 1, e.message ?: "Python validator error")
-                }
-            }
-            "lua" -> {
-                try {
-                    val globals = JsePlatform.standardGlobals()
-                    globals.load(code)
-                    Triple(true, 1, "Syntax OK (LuaJ compiler)")
-                } catch (e: Throwable) {
-                    val msg = e.message ?: "Lua syntax error"
-                    val match = Regex(":(\\d+):").find(msg)
-                    val line = match?.groupValues?.get(1)?.toIntOrNull() ?: 1
-                    Triple(false, line, msg.substringAfterLast(':').trim())
-                }
-            }
-            "js" -> validateBrackets(code, "JS")
-            "html" -> validateHtmlAndBrackets(code)
-            else -> Triple(true, 1, "OK")
-        }
-    }
-
-    private fun validateBrackets(code: String, label: String): Triple<Boolean, Int, String> {
-        val stack = ArrayDeque<Pair<Char, Int>>()
-        var line = 1
-        var inStr: Char? = null
-        var i = 0
-        while (i < code.length) {
-            val ch = code[i]
-            if (ch == '\n') line++
-            if (inStr != null) {
-                if (ch == '\\' && i + 1 < code.length) { i += 2; continue }
-                if (ch == inStr) inStr = null
-                i++; continue
-            }
-            if (ch == '/' && i + 1 < code.length && code[i + 1] == '/') {
-                while (i < code.length && code[i] != '\n') i++
-                continue
-            }
-            if (ch == '"' || ch == '\'' || ch == '`') {
-                inStr = ch
-            } else if (ch == '(' || ch == '[' || ch == '{') {
-                stack.addLast(ch to line)
-            } else if (ch == ')' || ch == ']' || ch == '}') {
-                if (stack.isEmpty()) return Triple(false, line, "Unmatched '$ch' ($label)")
-                val (open, _) = stack.removeLast()
-                val match = (open == '(' && ch == ')') || (open == '[' && ch == ']') || (open == '{' && ch == '}')
-                if (!match) return Triple(false, line, "Mismatched '$open' vs '$ch' ($label)")
-            }
-            i++
-        }
-        if (inStr != null) return Triple(false, line, "Unclosed string literal ($label)")
-        if (stack.isNotEmpty()) {
-            val (open, openLine) = stack.last()
-            return Triple(false, openLine, "Unclosed '$open' ($label)")
-        }
-        return Triple(true, 1, "Syntax OK ($label brackets/strings balanced)")
-    }
-
-    private fun validateHtmlAndBrackets(code: String): Triple<Boolean, Int, String> {
-        val tagRegex = Regex("<(/?)([a-zA-Z][a-zA-Z0-9]*)[^>]*?(/?)>")
-        val voidTags = setOf("meta", "link", "br", "hr", "img", "input", "source", "area", "base", "col", "embed", "param", "track", "wbr")
-        val stack = ArrayDeque<Pair<String, Int>>()
-        for (m in tagRegex.findAll(code)) {
-            val isClose = m.groupValues[1] == "/"
-            val name = m.groupValues[2].lowercase()
-            val isSelf = m.groupValues[3] == "/"
-            if (name in voidTags || isSelf) continue
-            val line = code.substring(0, m.range.first).count { it == '\n' } + 1
-            if (!isClose) {
-                stack.addLast(name to line)
-            } else {
-                if (stack.isEmpty()) return Triple(false, line, "Unexpected closing </$name>")
-                val (open, _) = stack.removeLast()
-                if (open != name) return Triple(false, line, "Expected </$open> before </$name>")
-            }
-        }
-        if (stack.isNotEmpty()) {
-            val (open, openLine) = stack.last()
-            return Triple(false, openLine, "Unclosed <$open> tag")
-        }
-        return Triple(true, 1, "HTML structure OK")
-    }
-
     private fun importAssetFile(uri: Uri) {
         val fileName = resolveFileName(uri) ?: "asset_${System.currentTimeMillis()}"
         val assetsDir = File(internalGamesDir, "assets").apply { mkdirs() }
@@ -1374,35 +1277,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     @Suppress("unused")
-    private fun applySyntaxHighlight(editable: android.text.Editable, lang: String) {
-        editable.getSpans(0, editable.length, ForegroundColorSpan::class.java)
-            .forEach { editable.removeSpan(it) }
-        val text = editable.toString()
-        val kwRegex = when (lang) {
-            "py" -> Regex("\\b(def|class|if|elif|else|for|while|return|import|from|try|except|with|as|True|False|None)\\b")
-            "lua" -> Regex("\\b(local|function|if|then|elseif|else|for|while|do|end|return|true|false|nil)\\b")
-            else -> Regex("\\b(let|const|var|function|if|else|for|while|return|true|false|null|new)\\b")
-        }
-        val kwColor = android.graphics.Color.parseColor("#c792ea")
-        val strColor = android.graphics.Color.parseColor("#c3e88d")
-        val comColor = android.graphics.Color.parseColor("#546e7a")
-
-        kwRegex.findAll(text).forEach {
-            editable.setSpan(ForegroundColorSpan(kwColor), it.range.first, it.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        Regex("(\"[^\"\\n]*\"|'[^'\\n]*')").findAll(text).forEach {
-            editable.setSpan(ForegroundColorSpan(strColor), it.range.first, it.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        val comRegex = when (lang) {
-            "py" -> Regex("#[^\\n]*")
-            "lua" -> Regex("--[^\\n]*")
-            else -> Regex("//[^\\n]*")
-        }
-        comRegex.findAll(text).forEach {
-            editable.setSpan(ForegroundColorSpan(comColor), it.range.first, it.range.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-    }
-
     private fun refreshEditorFileTabs() {
         val bar = findViewById<LinearLayout>(R.id.editorFileTabs) ?: return
         bar.removeAllViews()
