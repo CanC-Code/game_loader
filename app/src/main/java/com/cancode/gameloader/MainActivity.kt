@@ -207,6 +207,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val assetLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            uri ?: return@registerForActivityResult
+            importAssetFile(uri)
+        }
+
     private val zipLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             uri ?: return@registerForActivityResult
@@ -632,6 +638,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.nav_templates -> installStarterTemplates()
                 R.id.nav_import -> importLauncher.launch(arrayOf("*/*"))
                 R.id.nav_import_zip -> zipLauncher.launch(arrayOf("application/zip", "*/*"))
+                R.id.nav_import_asset -> assetLauncher.launch(arrayOf("*/*"))
                 R.id.nav_set_folder -> folderPickerLauncher.launch(null)
                 R.id.nav_reset_folder -> {
                     prefs.edit().remove(keyFolderUri).apply()
@@ -1147,5 +1154,30 @@ class MainActivity : AppCompatActivity() {
             return Triple(false, openLine, "Unclosed <$open> tag")
         }
         return Triple(true, 1, "HTML structure OK")
+    }
+
+    private fun importAssetFile(uri: Uri) {
+        val fileName = resolveFileName(uri) ?: "asset_${System.currentTimeMillis()}"
+        val assetsDir = File(internalGamesDir, "assets").apply { mkdirs() }
+        val destFile = File(assetsDir, fileName)
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                destFile.outputStream().use { out -> input.copyTo(out) }
+            }
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            val snippet = when (ext) {
+                "png", "jpg", "jpeg", "webp", "gif" -> "<img src=\"assets/$fileName\" style=\"max-width:100%\">"
+                "mp3", "wav", "ogg" -> "new Audio(\"assets/$fileName\").play();"
+                "glb", "gltf" -> "// Load 3D model: assets/$fileName"
+                else -> "assets/$fileName"
+            }
+            outputView.text = "Imported asset: assets/$fileName\nSnippet: $snippet"
+            if (editCodeArea.visibility == View.VISIBLE && editCodeArea.hasFocus()) {
+                val pos = editCodeArea.selectionStart.coerceAtLeast(0)
+                editCodeArea.text.insert(pos, snippet)
+            }
+        } catch (e: Throwable) {
+            outputView.text = "Asset import error: ${e.message}"
+        }
     }
 }
