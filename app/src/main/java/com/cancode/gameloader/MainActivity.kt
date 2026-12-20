@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.ImageView
+import android.graphics.BitmapFactory
 import java.util.concurrent.ConcurrentHashMap
 import android.text.style.ForegroundColorSpan
 import android.view.HapticFeedbackConstants
@@ -1234,9 +1236,22 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Assets (${files.size})")
             .setItems(names) { _, which ->
                 val f = files[which]
-                AlertDialog.Builder(this)
+                val dlgBuilder = AlertDialog.Builder(this)
                     .setTitle(f.name)
                     .setMessage("Path: assets/${f.name}\nSize: ${f.length()} bytes")
+                if (f.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif")) {
+                    val bmp = BitmapFactory.decodeFile(f.absolutePath)
+                    if (bmp != null) {
+                        val iv = ImageView(this).apply {
+                            setImageBitmap(bmp)
+                            adjustViewBounds = true
+                            maxHeight = (240 * resources.displayMetrics.density).toInt()
+                            setPadding(32, 16, 32, 16)
+                        }
+                        dlgBuilder.setView(iv)
+                    }
+                }
+                dlgBuilder
                     .setPositiveButton("Insert Path") { _, _ ->
                         val ext = f.extension.lowercase()
                         val snippet = when (ext) {
