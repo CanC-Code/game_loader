@@ -78,7 +78,7 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     PicocIncludeAllSystemHeaders(&pc);
 
     if (PicocPlatformSetExitPoint(&pc) == 0) {
-        PicocParse(&pc, "script.c", code, (int)strlen(code), TRUE, FALSE, TRUE, TRUE);
+        PicocParse(&pc, "script.c", code, (int)strlen(code), 1, 0, 1, 1);
     }
     PicocCleanup(&pc);
 
