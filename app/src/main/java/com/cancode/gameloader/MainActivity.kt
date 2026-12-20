@@ -72,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeSetSurface(surface: android.view.Surface?)
     private external fun nativeBlitClear(argb: Int): Boolean
     private external fun nativeDrawBatch(clearArgb: Int, rects: IntArray): Boolean
+    private external fun nativeInspectGltf(path: String): String
     internal fun runC(code: String): String = nativeRunC(code)
     external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
@@ -277,6 +278,20 @@ class MainActivity : AppCompatActivity() {
                                     .put("ext", target.extension.lowercase())
                                     .put("size", target.length())
                                     .toString()
+                            }
+                        }
+                    } else if (obj.optString("action") == "gltf_inspect") {
+                        val rel = obj.optString("path", "")
+                        if (currentWebDir.isBlank() || rel.isBlank()) {
+                            JSONObject().put("ok", false).put("error", "missing cartridge or path").toString()
+                        } else {
+                            val baseDir = File(currentWebDir).canonicalFile
+                            val basePrefix = baseDir.path + File.separator
+                            val target = File(baseDir, rel).canonicalFile
+                            if (!target.path.startsWith(basePrefix) || !target.exists() || !target.isFile) {
+                                JSONObject().put("ok", false).put("error", "asset not found or outside cartridge").toString()
+                            } else {
+                                nativeInspectGltf(target.absolutePath)
                             }
                         }
                     } else if (obj.optString("action") == "lua") {

@@ -124,6 +124,58 @@ Java_com_cancode_gameloader_MainActivity_nativeDrawBatch(
 }
 
 JNIEXPORT jstring JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeInspectGltf(
+    JNIEnv *env,
+    jobject thiz,
+    jstring jpath
+) {
+    if (jpath == NULL) {
+        return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"null path\"}");
+    }
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        (*env)->ReleaseStringUTFChars(env, jpath, path);
+        return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"open failed\"}");
+    }
+
+    fseek(fp, 0, SEEK_END);
+    long file_size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+
+    char out[512];
+    if (file_size >= 20) {
+        uint32_t hdr[3] = {0, 0, 0};
+        size_t n = fread(hdr, sizeof(uint32_t), 3, fp);
+        if (n == 3 && hdr[0] == 0x46546C67U) { /* "glTF" little-endian */
+            uint32_t chunk0_len = 0, chunk0_type = 0;
+            uint32_t json_len = 0, bin_len = 0;
+            long pos = 12;
+            while (pos + 8 <= file_size) {
+                fseek(fp, pos, SEEK_SET);
+                if (fread(&chunk0_len, 4, 1, fp) != 1 || fread(&chunk0_type, 4, 1, fp) != 1) break;
+                if (chunk0_type == 0x4E4F534AU) json_len = chunk0_len;      /* "JSON" */
+                else if (chunk0_type == 0x004E4942U) bin_len = chunk0_len;  /* "BIN\0" */
+                pos += 8 + (long)chunk0_len;
+            }
+            snprintf(out, sizeof(out),
+                "{\"ok\":true,\"format\":\"glb\",\"version\":%u,\"length\":%u,\"file_size\":%ld,\"json_bytes\":%u,\"bin_bytes\":%u}",
+                hdr[1], hdr[2], file_size, json_len, bin_len);
+            fclose(fp);
+            (*env)->ReleaseStringUTFChars(env, jpath, path);
+            return (*env)->NewStringUTF(env, out);
+        }
+    }
+
+    snprintf(out, sizeof(out),
+        "{\"ok\":true,\"format\":\"gltf_or_other\",\"file_size\":%ld}",
+        file_size);
+    fclose(fp);
+    (*env)->ReleaseStringUTFChars(env, jpath, path);
+    return (*env)->NewStringUTF(env, out);
+}
+
+JNIEXPORT jstring JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeCall(
     JNIEnv *env,
     jobject thiz,
