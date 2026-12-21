@@ -80,16 +80,23 @@ class ImageViewerDialog(
                 text = label
                 textSize = 11f
                 setAllCaps(false)
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(20, 8, 20, 8)
                 setOnClickListener { onClick() }
             }
-            controls.addView(b)
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(4, 0, 4, 0) }
+            controls.addView(b, lp)
         }
 
         addBtn("1x") { zoomScale = 1f; applyZoom() }
         addBtn("4x") { zoomScale = 4f; applyZoom() }
         addBtn("8x") { zoomScale = 8f; applyZoom() }
         addBtn("Pixel") { pixelated = !pixelated; applyZoom() }
-        addBtn("Copy Path") {
+        addBtn("Copy") {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("path", imageFile.absolutePath))
             Toast.makeText(context, "Path copied", Toast.LENGTH_SHORT).show()
