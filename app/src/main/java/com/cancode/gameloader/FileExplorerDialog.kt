@@ -189,7 +189,13 @@ internal fun MainActivity.openFileInEditor(f: File) {
     val rel = f.relativeTo(internalGamesDir).path
     editFileName.setText(rel)
     try {
-        editCodeArea.setText(f.readText())
+        if (FileRoutingGuard.isImage(f)) {
+                        ImageViewerDialog(context, f).show()
+                    } else if (FileRoutingGuard.isBinary(f)) {
+                        android.widget.Toast.makeText(context, "Binary file skipped in editor: ${f.name}", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        editCodeArea.setText(f.readText())
+                    }
     } catch (e: Throwable) {
         outputView.text = "Read error: ${e.message}"
     }

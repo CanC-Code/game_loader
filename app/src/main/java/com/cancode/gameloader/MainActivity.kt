@@ -468,6 +468,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        applyKeyboardInsets()
 
         if (!Python.isStarted()) {
             Python.start(AndroidPlatform(this))
@@ -954,6 +955,8 @@ class MainActivity : AppCompatActivity() {
             when (item.itemId) {
                 R.id.nav_play -> setMode(false)
                 R.id.nav_edit -> setMode(true)
+                R.id.nav_terminal -> openTerminalWorkspace(currentGamesDir())
+                R.id.nav_viewer -> openAssetViewerPicker()
                 R.id.nav_templates -> installStarterTemplates()
                 R.id.nav_import -> importLauncher.launch(arrayOf("*/*"))
                 R.id.nav_import_zip -> zipLauncher.launch(arrayOf("application/zip", "*/*"))
@@ -1043,4 +1046,129 @@ class MainActivity : AppCompatActivity() {
             bar.addView(tab, lp)
         }
     }
+
+    private fun currentGamesDir(): java.io.File {
+        return try {
+            val f = java.io.File(filesDir, "games")
+            f.mkdirs()
+            f
+        } catch (_: Exception) {
+            filesDir
+        }
+    }
+
+    private fun applyKeyboardInsets() {
+        val root = findViewById<android.view.View>(R.id.drawerLayout) ?: return
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(sys.left, sys.top, sys.right, maxOf(ime.bottom, sys.bottom))
+            insets
+        }
+    }
+
+    private var terminalDialog: android.app.Dialog? = null
+
+
+    private fun refreshGamesLibrary() {
+        try {
+            val dir = if (::internalGamesDir.isInitialized) internalGamesDir else currentGamesDir()
+            val discovered = GameLibraryHelper.scanGames(dir)
+            allGames.clear()
+            allGames.addAll(discovered)
+            games.clear()
+            games.addAll(discovered)
+            if (::adapter.isInitialized) {
+                adapter.notifyDataSetChanged()
+            }
+        } catch (_: Throwable) {
+            try {
+                if (::adapter.isInitialized) adapter.notifyDataSetChanged()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun openTerminalWorkspace(dir: java.io.File, seedPath: java.io.File? = null) {
+        terminalDialog?.dismiss()
+        val tv = TerminalView(this, dir) {
+            try {
+                refreshGamesLibrary()
+            } catch (_: Exception) {
+            }
+        }
+        if (seedPath != null) {
+            tv.append("# Selected: ${seedPath.absolutePath}\n")
+        }
+        val dlg = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val wrapper = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(android.graphics.Color.parseColor("#0A0E17"))
+        }
+        val bar = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setBackgroundColor(android.graphics.Color.parseColor("#111827"))
+            setPadding(16, 10, 16, 10)
+        }
+        val title = android.widget.TextView(this).apply {
+            text = "TERMINAL  •  ${dir.absolutePath}"
+            setTextColor(android.graphics.Color.parseColor("#7DD3FC"))
+            textSize = 12f
+            typeface = android.graphics.Typeface.MONOSPACE
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        }
+        val closeBtn = android.widget.Button(this).apply {
+            text = "Close"
+            textSize = 11f
+            setAllCaps(false)
+            setOnClickListener {
+                tv.session.killActive()
+                dlg.dismiss()
+            }
+        }
+        bar.addView(title, android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(closeBtn)
+        wrapper.addView(bar)
+        wrapper.addView(tv, android.widget.LinearLayout.LayoutParams(
+            android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+        dlg.setContentView(wrapper)
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        dlg.setOnDismissListener { tv.session.killActive() }
+        terminalDialog = dlg
+        dlg.show()
+    }
+
+    private fun openImageFileSafely(file: java.io.File): Boolean {
+        if (!FileRoutingGuard.isImage(file)) return false
+        ImageViewerDialog(this, file) { target ->
+            openTerminalWorkspace(target.parentFile ?: currentGamesDir(), target)
+        }.show()
+        return true
+    }
+
+    private fun openAssetViewerPicker() {
+        val dir = currentGamesDir()
+        val imgs = dir.walkTopDown()
+            .filter { it.isFile && FileRoutingGuard.isImage(it) }
+            .toList()
+            .sortedBy { it.name.lowercase() }
+        if (imgs.isEmpty()) {
+            android.widget.Toast.makeText(this, "No images found in ${dir.absolutePath}", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = imgs.map { it.relativeTo(dir).path }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Image / Asset Viewer")
+            .setItems(names) { _, which ->
+                openImageFileSafely(imgs[which])
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
 }
