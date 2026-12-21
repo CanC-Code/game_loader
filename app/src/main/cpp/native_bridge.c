@@ -242,17 +242,28 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     jobject thiz,
     jstring jcode
 ) {
-    const char *code = (*env)->GetStringUTFChars(env, jcode, 0);
-    if (!code) {
+    if (!jcode) {
         return (*env)->NewStringUTF(env, "Error: null C source");
     }
+    const char *jni_code = (*env)->GetStringUTFChars(env, jcode, 0);
+    if (!jni_code) {
+        return (*env)->NewStringUTF(env, "Error: failed to read C source");
+    }
+    size_t code_len = strlen(jni_code);
+    char *code = (char *)malloc(code_len + 1);
+    if (!code) {
+        (*env)->ReleaseStringUTFChars(env, jcode, jni_code);
+        return (*env)->NewStringUTF(env, "Error: out of memory copying C source");
+    }
+    memcpy(code, jni_code, code_len + 1);
+    (*env)->ReleaseStringUTFChars(env, jcode, jni_code);
 
     pthread_mutex_lock(&g_picoc_mutex);
     // Redirect stdout & stderr into a pipe so printf() / PicoC errors return to CONSOLE
     int pipefd[2];
     if (pipe(pipefd) != 0) {
         pthread_mutex_unlock(&g_picoc_mutex);
-        (*env)->ReleaseStringUTFChars(env, jcode, code);
+        free(code);
         return (*env)->NewStringUTF(env, "Error: failed to create output pipe");
     }
 
@@ -260,8 +271,8 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     fflush(stderr);
     int saved_out = dup(STDOUT_FILENO);
     int saved_err = dup(STDERR_FILENO);
-    dup2(pipefd[1], STDOUT_FILENO);
-    dup2(pipefd[1], STDERR_FILENO);
+    if (saved_out >= 0) dup2(pipefd[1], STDOUT_FILENO);
+    if (saved_err >= 0) dup2(pipefd[1], STDERR_FILENO);
     close(pipefd[1]);
 
     // Initialize PicoC with 256 KB stack/heap (supports structs, pointers, recursion, stdlib)
@@ -270,7 +281,7 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     PicocIncludeAllSystemHeaders(&pc);
 
     if (PicocPlatformSetExitPoint(&pc) == 0) {
-        PicocParse(&pc, "script.c", code, (int)strlen(code), 1, 0, 1, 1);
+        PicocParse(&pc, "script.c", code, (int)code_len, 1, 0, 1, 1);
         char *pc_argv[] = { "script.c", NULL };
         PicocCallMain(&pc, 1, pc_argv);
     }
@@ -278,10 +289,8 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
 
     fflush(stdout);
     fflush(stderr);
-    dup2(saved_out, STDOUT_FILENO);
-    dup2(saved_err, STDERR_FILENO);
-    close(saved_out);
-    close(saved_err);
+    if (saved_out >= 0) { dup2(saved_out, STDOUT_FILENO); close(saved_out); }
+    if (saved_err >= 0) { dup2(saved_err, STDERR_FILENO); close(saved_err); }
 
     // Read captured output
     size_t cap = 4096, len = 0;
@@ -301,7 +310,7 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     }
     close(pipefd[0]);
     pthread_mutex_unlock(&g_picoc_mutex);
-    (*env)->ReleaseStringUTFChars(env, jcode, code);
+    free(code);
 
     jstring res = (*env)->NewStringUTF(env, (buf && len > 0) ? buf : "(C exited with no output)");
     if (buf) free(buf);
