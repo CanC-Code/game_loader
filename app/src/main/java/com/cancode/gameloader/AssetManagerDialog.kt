@@ -101,8 +101,7 @@ internal fun MainActivity.showAssetsDialog() {
             val dlgBuilder = AlertDialog.Builder(this)
                 .setTitle(f.name)
                 .setMessage("Path: assets/${f.name}\nSize: ${f.length()} bytes")
-            if (f.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif")) {
-                if (!FileRoutingGuard.isImage(f)) continue
+            if (f.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif") && FileRoutingGuard.isImage(f)) {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(f.absolutePath, opts)
                 var sample = 1
