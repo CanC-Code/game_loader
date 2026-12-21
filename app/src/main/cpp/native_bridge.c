@@ -343,6 +343,7 @@ static float g_gl_impact_age = 999.0f;
 static float *g_gl_instances = NULL; /* x, y, z, scale */
 static int g_gl_instance_count = 0;
 static int g_gl_instance_cap = 0;
+static volatile int g_gl_target_fps = 60;
 
 /* Dynamic multi-mesh slot table (slot 0 = primary/terrain, 1+ = ship/planets/bosses) */
 typedef struct {
@@ -634,8 +635,17 @@ static void *gl_render_thread(void *arg) {
     glEnable(GL_DEPTH_TEST);
 
     float t = 0.0f;
-    struct timespec ts = { 0, 16666667L }; /* ~60 Hz */
+    struct timespec prev_ts;
+    clock_gettime(CLOCK_MONOTONIC, &prev_ts);
     while (g_gl_running) {
+        struct timespec frame_start;
+        clock_gettime(CLOCK_MONOTONIC, &frame_start);
+        double dt_d = (double)(frame_start.tv_sec - prev_ts.tv_sec) +
+                      (double)(frame_start.tv_nsec - prev_ts.tv_nsec) * 1e-9;
+        prev_ts = frame_start;
+        if (dt_d < 0.0) dt_d = 0.0;
+        if (dt_d > 0.1) dt_d = 0.1;
+        float dt = (float)dt_d;
         if (g_gl_mesh_dirty) {
             pthread_mutex_lock(&g_gl_state_mutex);
             if (g_gl_mesh_verts && g_gl_mesh_idx && g_gl_mesh_vert_count > 0 && g_gl_mesh_idx_count > 0) {
@@ -745,8 +755,20 @@ static void *gl_render_thread(void *arg) {
         }
 
         eglSwapBuffers(display, surface);
-        t += 0.0166f;
-        nanosleep(&ts, NULL);
+        t += dt;
+        int target_fps = g_gl_target_fps;
+        if (target_fps > 0) {
+            long budget_ns = 1000000000L / (long)target_fps;
+            struct timespec frame_end;
+            clock_gettime(CLOCK_MONOTONIC, &frame_end);
+            long elapsed_ns = (frame_end.tv_sec - frame_start.tv_sec) * 1000000000L +
+                              (frame_end.tv_nsec - frame_start.tv_nsec);
+            long remain_ns = budget_ns - elapsed_ns;
+            if (remain_ns > 0) {
+                struct timespec sleep_ts = { remain_ns / 1000000000L, remain_ns % 1000000000L };
+                nanosleep(&sleep_ts, NULL);
+            }
+        }
     }
 
     if (prog) glDeleteProgram(prog);
@@ -1056,4 +1078,14 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
     g_gl_instance_count = cnt;
     pthread_mutex_unlock(&g_gl_state_mutex);
     return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeSetGlTargetFps(
+    JNIEnv *env, jobject thiz, jint fps
+) {
+    (void)env; (void)thiz;
+    if (fps < 0) fps = 0;
+    if (fps > 240) fps = 240;
+    g_gl_target_fps = fps;
 }

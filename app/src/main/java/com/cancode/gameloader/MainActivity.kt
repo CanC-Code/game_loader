@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeLoadGlMesh(path: String): Boolean
     private external fun nativeDeformGlMesh(cx: Float, cy: Float, cz: Float, radius: Float, depth: Float): Boolean
     private external fun nativeSetGlInstances(data: FloatArray?): Boolean
+    private external fun nativeSetGlTargetFps(fps: Int)
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
@@ -351,6 +352,10 @@ class MainActivity : AppCompatActivity() {
                                 nativeInspectGltf(target.absolutePath)
                             }
                         }
+                    } else if (obj.optString("action") == "gl_fps") {
+                        val fps = obj.optInt("fps", 60).coerceIn(0, 240)
+                        nativeSetGlTargetFps(fps)
+                        JSONObject().put("ok", true).put("fps", fps).toString()
                     } else if (obj.optString("action") == "gl_loop") {
                         val enabled = obj.optBoolean("enabled", true)
                         if (enabled) {
