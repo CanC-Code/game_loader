@@ -352,7 +352,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:background="@drawable/bg_card"
-                        android:hint="name.py, game.html, app.js, script.lua, or kernel.c"
+                        android:hint="name.py / .html / .js / .lua / .c"
                         android:padding="10dp"
                         android:singleLine="true"
                         android:textColor="@color/text_primary"

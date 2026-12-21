@@ -82,6 +82,14 @@ internal fun MainActivity.runReplInput() {
     val code = consoleInput.text.toString().trim()
     if (code.isEmpty()) return
     consoleInput.setText("")
+    val shellVerbs = setOf("ls", "pwd", "cd", "cat", "grep", "sed", "mv", "cp", "rm", "mkdir", "clear", "open", "refresh", "help")
+    val firstWord = code.substringBefore(' ').lowercase()
+    if (code.startsWith("!") || code.startsWith("$") || firstWord in shellVerbs) {
+        val shellCmd = code.removePrefix("!").removePrefix("$").trim()
+        outputView.text = "[shell -> Terminal] $shellCmd"
+        openTerminalWorkspace(currentGamesDir())
+        return
+    }
     currentTask = executor.submit {
         if (replLang == "LUA") {
             val result = evalLua(code)
