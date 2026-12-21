@@ -483,6 +483,24 @@ static void mat4_perspective(float *m, float fovy_rad, float aspect, float zn, f
     m[14] = -2.0f * zn;
 }
 
+static void mat4_look_at(float *m, float ex, float ey, float ez, float tx, float ty, float tz) {
+    float fx = tx - ex, fy = ty - ey, fz = tz - ez;
+    float fl = sqrtf(fx * fx + fy * fy + fz * fz);
+    if (fl < 1e-5f) { mat4_identity(m); m[12] = -ex; m[13] = -ey; m[14] = -ez; return; }
+    fx /= fl; fy /= fl; fz /= fl;
+    /* up = (0, 1, 0) */
+    float sx = -fz, sy = 0.0f, sz = fx;
+    float sl = sqrtf(sx * sx + sy * sy + sz * sz);
+    if (sl < 1e-5f) { sx = 1.0f; sy = 0.0f; sz = 0.0f; } else { sx /= sl; sy /= sl; sz /= sl; }
+    float ux = sy * fz - sz * fy;
+    float uy = sz * fx - sx * fz;
+    float uz = sx * fy - sy * fx;
+    m[0] = sx;  m[4] = sy;  m[8]  = sz;  m[12] = -(sx * ex + sy * ey + sz * ez);
+    m[1] = ux;  m[5] = uy;  m[9]  = uz;  m[13] = -(ux * ex + uy * ey + uz * ez);
+    m[2] = -fx; m[6] = -fy; m[10] = -fz; m[14] =  (fx * ex + fy * ey + fz * ez);
+    m[3] = 0.0f; m[7] = 0.0f; m[11] = 0.0f; m[15] = 1.0f;
+}
+
 static void mat4_model(float *m, float rx, float ry, float rz, float s) {
     float cx = cosf(rx), sx = sinf(rx);
     float cy = cosf(ry), sy = sinf(ry);
@@ -656,8 +674,7 @@ static void *gl_render_thread(void *arg) {
         if (prog) {
             float proj[16], view[16], model[16], vp[16], mvp[16];
             mat4_perspective(proj, 1.0472f, (float)w / (float)h, 0.1f, 100.0f);
-            mat4_identity(view);
-            view[12] = -cx; view[13] = -cy; view[14] = -cz;
+            mat4_look_at(view, cx, cy, cz, 0.0f, -0.4f, 0.0f);
             mat4_model(model, rx, ry, rz, sc);
             mat4_mul(vp, proj, view);
             mat4_mul(mvp, vp, model);
