@@ -1073,7 +1073,8 @@ class MainActivity : AppCompatActivity() {
     private fun refreshGamesLibrary() {
         try {
             val dir = if (::internalGamesDir.isInitialized) internalGamesDir else currentGamesDir()
-            val discovered = GameLibraryHelper.scanGames(dir)
+            refreshList()
+            val discovered = emptyList<GameEntry>()
             allGames.clear()
             allGames.addAll(discovered)
             games.clear()
