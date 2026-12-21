@@ -1085,12 +1085,38 @@ class MainActivity : AppCompatActivity() {
 
     private fun openTerminalWorkspace(dir: java.io.File, seedPath: java.io.File? = null) {
         terminalDialog?.dismiss()
-        val tv = TerminalView(this, dir) {
-            try {
-                refreshGamesLibrary()
-            } catch (_: Exception) {
+        val tv = TerminalView(
+            this,
+            dir,
+            onAssetChanged = {
+                try {
+                    refreshGamesLibrary()
+                } catch (_: Exception) {
+                }
+            },
+            onOpenFile = { target ->
+                runOnUiThread {
+                    when {
+                        FileRoutingGuard.isImage(target) -> {
+                            ImageViewerDialog(this, target) { f ->
+                                openTerminalWorkspace(f.parentFile ?: dir, f)
+                            }.show()
+                        }
+                        FileRoutingGuard.isBinary(target) -> {
+                            android.widget.Toast.makeText(
+                                this,
+                                "Binary file skipped in editor: ${target.name}",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        else -> {
+                            terminalDialog?.dismiss()
+                            openFileInEditor(target)
+                        }
+                    }
+                }
             }
-        }
+        )
         if (seedPath != null) {
             tv.append("# Selected: ${seedPath.absolutePath}\n")
         }
