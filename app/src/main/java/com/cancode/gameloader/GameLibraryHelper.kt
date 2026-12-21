@@ -121,6 +121,13 @@ internal fun MainActivity.loadInternalGames() {
                         games.add(GameEntry("$title [PROJ]", entryFile, null))
                     }
                 } catch (_: Throwable) {}
+            } else {
+                val fallback = listOf("index.html", "sprite-studio.html")
+                    .map { File(dir, it) }
+                    .firstOrNull { it.isFile }
+                if (fallback != null) {
+                    games.add(GameEntry("${dir.name}/${fallback.name}", fallback, null))
+                }
             }
         }
 

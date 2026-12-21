@@ -515,7 +515,8 @@ class MainActivity : AppCompatActivity() {
             webViewClient = WebViewClient()
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
-                    val line = "[JS ${msg.messageLevel()}] ${msg.message()} (:${msg.lineNumber()})"
+                    val srcName = msg.sourceId()?.substringAfterLast('/')?.ifBlank { "web" } ?: "web"
+                    val line = "[JS ${msg.messageLevel()}] $srcName:${msg.lineNumber()} — ${msg.message()}"
                     runOnUiThread {
                         val prev = outputView.text.toString()
                         outputView.text = if (prev.isEmpty()) line else "$prev\n$line"
@@ -1073,16 +1074,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshGamesLibrary() {
         try {
-            val dir = if (::internalGamesDir.isInitialized) internalGamesDir else currentGamesDir()
             refreshList()
-            val discovered = emptyList<GameEntry>()
-            allGames.clear()
-            allGames.addAll(discovered)
-            games.clear()
-            games.addAll(discovered)
-            if (::adapter.isInitialized) {
-                adapter.notifyDataSetChanged()
-            }
         } catch (_: Throwable) {
             try {
                 if (::adapter.isInitialized) adapter.notifyDataSetChanged()
