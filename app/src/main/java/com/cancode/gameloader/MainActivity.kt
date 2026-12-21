@@ -1049,7 +1049,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun currentGamesDir(): java.io.File {
+    internal fun currentGamesDir(): java.io.File {
         return try {
             val f = java.io.File(filesDir, "games")
             f.mkdirs()
@@ -1083,7 +1083,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openTerminalWorkspace(dir: java.io.File, seedPath: java.io.File? = null) {
+    internal fun openTerminalWorkspace(dir: java.io.File, seedPath: java.io.File? = null) {
         terminalDialog?.dismiss()
         val tv = TerminalView(
             this,
