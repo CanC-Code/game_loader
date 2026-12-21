@@ -190,9 +190,9 @@ internal fun MainActivity.openFileInEditor(f: File) {
     editFileName.setText(rel)
     try {
         if (FileRoutingGuard.isImage(f)) {
-                        ImageViewerDialog(context, f).show()
+                        ImageViewerDialog(this, f).show()
                     } else if (FileRoutingGuard.isBinary(f)) {
-                        android.widget.Toast.makeText(context, "Binary file skipped in editor: ${f.name}", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(this, "Binary file skipped in editor: ${f.name}", android.widget.Toast.LENGTH_SHORT).show()
                     } else {
                         editCodeArea.setText(f.readText())
                     }
