@@ -15,7 +15,8 @@ import java.io.File
 class TerminalView(
     context: Context,
     initialDir: File,
-    private val onAssetChanged: (() -> Unit)? = null
+    private val onAssetChanged: (() -> Unit)? = null,
+    private val onOpenFile: ((File) -> Unit)? = null
 ) : LinearLayout(context) {
 
     val session = TerminalSession(context, initialDir)
@@ -137,8 +138,28 @@ class TerminalView(
         val cmd = inputEdit.text.toString()
         inputEdit.setText("")
         histIdx = -1
-        if (cmd.trim() == "clear") {
+        val trimmed = cmd.trim()
+        if (trimmed == "clear") {
             outputText.text = ""
+            return
+        }
+        if (trimmed == "refresh") {
+            append("${session.cwd.name} $ refresh\n")
+            onAssetChanged?.invoke()
+            append("[library refreshed]\n")
+            return
+        }
+        if (trimmed.startsWith("open ")) {
+            val arg = trimmed.removePrefix("open ").trim().trim('"', '\'')
+            val target = if (arg.startsWith("/")) File(arg) else File(session.cwd, arg)
+            append("${session.cwd.name} $ $cmd\n")
+            if (!target.exists()) {
+                append("open: not found: ${target.path}\n")
+            } else if (onOpenFile != null) {
+                onOpenFile.invoke(target)
+            } else {
+                append("open: handler not attached\n")
+            }
             return
         }
         append("${session.cwd.name} $ $cmd\n")
