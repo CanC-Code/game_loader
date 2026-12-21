@@ -307,7 +307,7 @@ class MainActivity : AppCompatActivity() {
                             nativeSetGlInstances(null)
                             JSONObject().put("ok", true).put("count", 0).toString()
                         } else {
-                            val n = minOf(arr.length(), 64)
+                            val n = arr.length()
                             val buf = FloatArray(n * 4)
                             var k = 0
                             for (i in 0 until n) {

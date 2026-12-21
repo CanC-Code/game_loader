@@ -339,9 +339,26 @@ static volatile int g_gl_mesh_dirty = 0;
 /* Impact shockwave uniforms & lightweight debris instance table (mutex-guarded) */
 static float g_gl_impact_pos[3] = { 0.0f, 0.0f, 0.0f };
 static float g_gl_impact_age = 999.0f;
-#define MAX_GL_INSTANCES 64
-static float g_gl_instances[MAX_GL_INSTANCES * 4]; /* x, y, z, scale */
+/* Dynamic instance array (no fixed cap; grown with realloc under g_gl_state_mutex) */
+static float *g_gl_instances = NULL; /* x, y, z, scale */
 static int g_gl_instance_count = 0;
+static int g_gl_instance_cap = 0;
+
+/* Dynamic multi-mesh slot table (slot 0 = primary/terrain, 1+ = ship/planets/bosses) */
+typedef struct {
+    GLuint vao;
+    GLuint vbo;
+    GLuint ibo;
+    GLsizei active_idx_count;
+    float *verts;
+    size_t vert_count;
+    uint16_t *idx;
+    size_t idx_count;
+    int dirty;
+} GlMeshSlot;
+
+static GlMeshSlot *g_gl_slots = NULL;
+static int g_gl_slot_count = 0;
 
 /* Minimal JSON integer lookup: finds "key": <int> inside a slice */
 static int glb_find_int(const char *start, const char *end, const char *key, int *out) {
@@ -687,14 +704,19 @@ static void *gl_render_thread(void *arg) {
             GLint u_imp_age = glGetUniformLocation(prog, "u_impact_time");
             float imp_x, imp_y, imp_z, imp_age;
             int inst_cnt;
-            float inst_local[MAX_GL_INSTANCES * 4];
+            float *inst_local = NULL;
             pthread_mutex_lock(&g_gl_state_mutex);
             imp_x = g_gl_impact_pos[0]; imp_y = g_gl_impact_pos[1]; imp_z = g_gl_impact_pos[2];
             imp_age = g_gl_impact_age;
             g_gl_impact_age += 0.0166f;
             inst_cnt = g_gl_instance_count;
-            if (inst_cnt > 0) {
-                memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 4 * sizeof(float));
+            if (inst_cnt > 0 && g_gl_instances) {
+                inst_local = (float *)malloc((size_t)inst_cnt * 4 * sizeof(float));
+                if (inst_local) {
+                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 4 * sizeof(float));
+                } else {
+                    inst_cnt = 0;
+                }
             }
             pthread_mutex_unlock(&g_gl_state_mutex);
 
@@ -718,6 +740,7 @@ static void *gl_render_thread(void *arg) {
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, imvp);
                 glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             }
+            if (inst_local) free(inst_local);
             glBindVertexArray(0);
         }
 
@@ -1017,7 +1040,16 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
     }
     jsize len = (*env)->GetArrayLength(env, jdata);
     int cnt = len / 4;
-    if (cnt > MAX_GL_INSTANCES) cnt = MAX_GL_INSTANCES;
+    if (cnt > g_gl_instance_cap) {
+        int new_cap = (cnt < 64) ? 64 : cnt;
+        float *nbuf = (float *)realloc(g_gl_instances, (size_t)new_cap * 4 * sizeof(float));
+        if (!nbuf) {
+            pthread_mutex_unlock(&g_gl_state_mutex);
+            return JNI_FALSE;
+        }
+        g_gl_instances = nbuf;
+        g_gl_instance_cap = new_cap;
+    }
     if (cnt > 0) {
         (*env)->GetFloatArrayRegion(env, jdata, 0, cnt * 4, g_gl_instances);
     }
