@@ -22,6 +22,7 @@ import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.view.MotionEvent
 import android.webkit.ConsoleMessage
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -431,6 +432,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var webFilePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val webFileChooserLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uris: Array<Uri>? = if (result.resultCode == RESULT_OK) {
+                val data = result.data
+                when {
+                    data?.clipData != null -> {
+                        val cd = data.clipData!!
+                        Array(cd.itemCount) { i -> cd.getItemAt(i).uri }
+                    }
+                    data?.data != null -> arrayOf(data.data!!)
+                    else -> null
+                }
+            } else {
+                null
+            }
+            webFilePathCallback?.onReceiveValue(uris)
+            webFilePathCallback = null
+        }
+
     private val assetLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             uri ?: return@registerForActivityResult
@@ -514,6 +536,27 @@ class MainActivity : AppCompatActivity() {
             addJavascriptInterface(PyBridge(), "GameBridge")
             webViewClient = WebViewClient()
             webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    webFilePathCallback?.onReceiveValue(null)
+                    webFilePathCallback = filePathCallback
+                    return try {
+                        val intent = fileChooserParams?.createIntent()
+                            ?: Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                        webFileChooserLauncher.launch(intent)
+                        true
+                    } catch (_: Throwable) {
+                        webFilePathCallback = null
+                        false
+                    }
+                }
+
                 override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
                     val srcName = msg.sourceId()?.substringAfterLast('/')?.ifBlank { "web" } ?: "web"
                     val line = "[JS ${msg.messageLevel()}] $srcName:${msg.lineNumber()} — ${msg.message()}"
