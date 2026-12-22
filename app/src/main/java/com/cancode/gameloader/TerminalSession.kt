@@ -2,6 +2,7 @@ package com.cancode.gameloader
 
 import android.content.Context
 import android.content.Intent
+import com.chaquo.python.Python
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -64,6 +65,79 @@ class TerminalSession(
             val launched = launchTermux()
             onOutput(if (launched) "Launched Termux.\n" else "Termux not installed.\n")
             onDone(if (launched) 0 else 1)
+            return
+        }
+
+        if (cmd == "help") {
+            onOutput(
+                "Built-ins:\n" +
+                "  python / python3 <script.py | -c 'code'>  Run via embedded Chaquopy Python 3.11\n" +
+                "  cd <dir> | pwd | clear | refresh | open <file> | termux\n" +
+                "Shell (/system/bin/sh): ls, cat, grep, sed, mv, cp, rm, mkdir, ...\n"
+            )
+            onDone(0)
+            return
+        }
+
+        if (cmd == "python3" || cmd == "python" || cmd.startsWith("python3 ") || cmd.startsWith("python ")) {
+            thread(start = true, name = "GameLoaderPyTerm") {
+                try {
+                    val py = Python.getInstance()
+                    val sysMod = py.getModule("sys")
+                    val ioMod = py.getModule("io")
+                    val buf = ioMod.callAttr("StringIO")
+                    val oldOut = sysMod["stdout"]
+                    val oldErr = sysMod["stderr"]
+                    val osMod = py.getModule("os")
+                    val oldCwd = osMod.callAttr("getcwd").toString()
+                    sysMod["stdout"] = buf
+                    sysMod["stderr"] = buf
+                    osMod.callAttr("chdir", cwd.absolutePath)
+
+                    try {
+                        val rest = cmd.replaceFirst(Regex("^python3?\s*"), "").trim()
+                        val builtins = py.getBuiltins()
+                        when {
+                            rest.isEmpty() -> {
+                                onOutput("Python 3.11 (Chaquopy embedded). Use: python3 script.py  OR  python3 -c 'print(1+1)'\n")
+                            }
+                            rest.startsWith("-c ") -> {
+                                val code = rest.removePrefix("-c ").trim().trim('\'', '"')
+                                builtins.callAttr("exec", code)
+                            }
+                            else -> {
+                                val parts = rest.split(Regex("\s+"))
+                                val scriptPath = File(cwd, parts[0])
+                                if (!scriptPath.exists()) {
+                                    onOutput("python3: can't open file '${scriptPath.path}': No such file\n")
+                                    onDone(2)
+                                    return@thread
+                                }
+                                val argv = parts.toMutableList()
+                                argv[0] = scriptPath.absolutePath
+                                sysMod["argv"] = py.builtins.callAttr("list", argv.toTypedArray())
+                                val code = scriptPath.readText(Charsets.UTF_8)
+                                builtins.callAttr("exec", code, py.builtins.callAttr("dict"))
+                            }
+                        }
+                        val out = buf.callAttr("getvalue").toString()
+                        if (out.isNotEmpty()) onOutput(out)
+                        onDone(0)
+                    } catch (e: Throwable) {
+                        val out = buf.callAttr("getvalue").toString()
+                        if (out.isNotEmpty()) onOutput(out)
+                        onOutput("Python error: ${e.message}\n")
+                        onDone(1)
+                    } finally {
+                        sysMod["stdout"] = oldOut
+                        sysMod["stderr"] = oldErr
+                        try { osMod.callAttr("chdir", oldCwd) } catch (_: Exception) {}
+                    }
+                } catch (e: Throwable) {
+                    onOutput("Chaquopy error: ${e.message}\n")
+                    onDone(1)
+                }
+            }
             return
         }
 

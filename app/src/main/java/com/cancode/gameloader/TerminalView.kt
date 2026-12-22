@@ -48,7 +48,7 @@ class TerminalView(
             setBackgroundColor(Color.parseColor("#111827"))
             setPadding(8, 4, 8, 4)
         }
-        val extraKeys = listOf("ESC", "TAB", "/", "-", "|", "~", "ls -la", "cat ", "grep ", "sed ", "mv ", "cp ", "rm ", "mkdir ", "clear", "↑", "CTRL+C")
+        val extraKeys = listOf("ESC", "TAB", "/", "-", "|", "~", "ls -la", "python3 ", "cat ", "grep ", "sed ", "mv ", "cp ", "rm ", "mkdir ", "clear", "↑", "CTRL+C")
         for (k in extraKeys) {
             val btn = Button(context).apply {
                 text = k
