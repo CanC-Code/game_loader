@@ -95,7 +95,7 @@ class TerminalSession(
                     osMod.callAttr("chdir", cwd.absolutePath)
 
                     try {
-                        val rest = cmd.replaceFirst(Regex("^python3?\s*"), "").trim()
+                        val rest = cmd.replaceFirst(Regex("^python3?\\s*"), "").trim()
                         val builtins = py.getBuiltins()
                         when {
                             rest.isEmpty() -> {
@@ -106,7 +106,7 @@ class TerminalSession(
                                 builtins.callAttr("exec", code)
                             }
                             else -> {
-                                val parts = rest.split(Regex("\s+"))
+                                val parts = rest.split(Regex("\\s+"))
                                 val scriptPath = File(cwd, parts[0])
                                 if (!scriptPath.exists()) {
                                     onOutput("python3: can't open file '${scriptPath.path}': No such file\n")
