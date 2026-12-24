@@ -171,7 +171,8 @@ internal fun MainActivity.confirmDelete(entry: GameEntry) {
 }
 
 internal fun MainActivity.importScript(uri: Uri) {
-    val name = resolveFileName(uri) ?: "game_${System.currentTimeMillis()}.py"
+    val rawName = resolveFileName(uri) ?: "game_${System.currentTimeMillis()}.py"
+    val name = File(rawName).name.replace("..", "_").ifBlank { "game_${System.currentTimeMillis()}.py" }
     val destName = if (name.substringAfterLast('.', "").lowercase() in supportedExts) name else "$name.py"
     val dest = File(internalGamesDir, destName)
     contentResolver.openInputStream(uri)?.use { input ->

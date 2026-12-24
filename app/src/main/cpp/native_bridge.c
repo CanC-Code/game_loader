@@ -787,18 +787,23 @@ static void *gl_render_thread(void *arg) {
 JNIEXPORT jboolean JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeStartGlLoop(JNIEnv *env, jobject thiz) {
     (void)env; (void)thiz;
-    if (g_gl_running) return JNI_TRUE;
     pthread_mutex_lock(&g_win_mutex);
-    int has_win = (g_native_window != NULL);
-    pthread_mutex_unlock(&g_win_mutex);
-    if (!has_win) return JNI_FALSE;
-
+    if (g_gl_running) {
+        pthread_mutex_unlock(&g_win_mutex);
+        return JNI_TRUE;
+    }
+    if (g_native_window == NULL) {
+        pthread_mutex_unlock(&g_win_mutex);
+        return JNI_FALSE;
+    }
     g_gl_running = 1;
     if (pthread_create(&g_gl_thread, NULL, gl_render_thread, NULL) == 0) {
         g_gl_thread_active = 1;
+        pthread_mutex_unlock(&g_win_mutex);
         return JNI_TRUE;
     }
     g_gl_running = 0;
+    pthread_mutex_unlock(&g_win_mutex);
     return JNI_FALSE;
 }
 
@@ -939,9 +944,9 @@ Java_com_cancode_gameloader_MainActivity_nativeLoadGlMesh(
         return JNI_FALSE;
     }
 
-    if (pos_cnt <= 0 || idx_cnt <= 0 ||
-        (uint32_t)(pos_off + pos_cnt * 12) > bin_len ||
-        (uint32_t)(idx_off + idx_cnt * 2) > bin_len) {
+    if (pos_cnt <= 0 || idx_cnt <= 0 || pos_off < 0 || idx_off < 0 ||
+        (uint64_t)pos_off + (uint64_t)pos_cnt * 12ULL > (uint64_t)bin_len ||
+        (uint64_t)idx_off + (uint64_t)idx_cnt * 2ULL > (uint64_t)bin_len) {
         free(json_buf); free(bin_buf);
         return JNI_FALSE;
     }

@@ -64,9 +64,8 @@ def handle_bridge(payload_json: str, work_dir: str = "") -> str:
             return json.dumps({"ok": True, "reply": "pong from Python 3.11", "count": _BRIDGE_STATE["count"]})
 
         if action == "step":
-            _BRIDGE_STATE["count"] += 1
             delta = msg.get("delta", 1)
-            _BRIDGE_STATE["count"] = _BRIDGE_STATE["count"] - 1 + delta
+            _BRIDGE_STATE["count"] += delta
             return json.dumps({"ok": True, "count": _BRIDGE_STATE["count"], "echo": msg.get("input", "")})
 
         if action == "eval":

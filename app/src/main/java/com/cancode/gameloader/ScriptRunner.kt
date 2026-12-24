@@ -124,7 +124,7 @@ internal fun MainActivity.runEntry(entry: GameEntry) {
         }
         webContainer.visibility = View.VISIBLE
         if (entry.ext == "js") {
-            val js = fileToRun.readText()
+            val js = fileToRun.readText().replace("</script", "<\\/script", ignoreCase = true)
             val html = "<html><body style='background:#0f1117;color:#00d4aa;font-family:monospace;padding:16px;'><pre id='out'></pre><script>const log=(...a)=>{document.getElementById('out').textContent+=a.join(' ')+'\\n'};console.log=log;try{$js}catch(e){log(e)}</script></body></html>"
             gameWebView.loadDataWithBaseURL("file://$currentWebDir/", html, "text/html", "UTF-8", null)
         } else {
@@ -176,7 +176,7 @@ internal fun MainActivity.runEntry(entry: GameEntry) {
 
 
 internal fun MainActivity.saveEditorScript(runAfter: Boolean) {
-    val rawName = editFileName.text.toString().trim()
+    val rawName = editFileName.text.toString().trim().replace("\\", "/").replace("..", "")
     val lastSegment = rawName.substringAfterLast('/')
     val fileName = when {
         rawName.isEmpty() -> "script_${System.currentTimeMillis()}.$editorLang"

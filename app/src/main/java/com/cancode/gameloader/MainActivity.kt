@@ -987,7 +987,7 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 activeSearchQuery = s?.toString()?.trim()?.lowercase() ?: ""
-                refreshList()
+                applyFilter()
             }
         })
 
@@ -1055,13 +1055,18 @@ class MainActivity : AppCompatActivity() {
 
 
     override fun onDestroy() {
+        validateRunnable?.let { validateHandler.removeCallbacks(it) }
+        terminalDialog?.dismiss()
+        previewPlayer?.release()
+        previewPlayer = null
+        nativeStopGlLoop()
+        nativeSetSurface(null)
         scheduler.shutdown()
         executor.shutdownNow()
         super.onDestroy()
     }
 
-    @Suppress("unused")
-    internal fun MainActivity.refreshEditorFileTabs() {
+    internal fun refreshEditorFileTabs() {
         val bar = findViewById<LinearLayout>(R.id.editorFileTabs) ?: return
         bar.removeAllViews()
         val files = internalGamesDir.listFiles()

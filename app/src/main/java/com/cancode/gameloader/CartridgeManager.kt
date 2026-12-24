@@ -61,19 +61,32 @@ internal fun MainActivity.importZipCartridge(uri: Uri) {
     val rawName = resolveFileName(uri)?.substringBeforeLast('.') ?: "cart_${System.currentTimeMillis()}"
     val destDir = File(internalGamesDir, rawName).apply { mkdirs() }
     var count = 0
+    val maxEntries = 2000
+    val maxTotalBytes = 100L * 1024L * 1024L
+    var totalBytes = 0L
+    val buf = ByteArray(8192)
     try {
+        val basePrefix = destDir.canonicalPath + File.separator
         contentResolver.openInputStream(uri)?.use { input ->
             ZipInputStream(input).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
+                    if (++count > maxEntries) throw IllegalStateException("Too many ZIP entries (max $maxEntries)")
                     val outFile = File(destDir, entry.name)
-                    if (outFile.canonicalPath.startsWith(destDir.canonicalPath + File.separator)) {
+                    if (outFile.canonicalPath.startsWith(basePrefix)) {
                         if (entry.isDirectory) {
                             outFile.mkdirs()
                         } else {
                             outFile.parentFile?.mkdirs()
-                            outFile.outputStream().use { out -> zis.copyTo(out) }
-                            count++
+                            outFile.outputStream().use { out ->
+                                while (true) {
+                                    val n = zis.read(buf)
+                                    if (n <= 0) break
+                                    totalBytes += n
+                                    if (totalBytes > maxTotalBytes) throw IllegalStateException("ZIP exceeds max extracted size")
+                                    out.write(buf, 0, n)
+                                }
+                            }
                         }
                     }
                     zis.closeEntry()

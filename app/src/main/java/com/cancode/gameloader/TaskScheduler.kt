@@ -3,6 +3,7 @@ package com.cancode.gameloader
 import android.os.Handler
 import android.os.Looper
 import java.util.PriorityQueue
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -28,11 +29,13 @@ class TaskScheduler(
         }
     }
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
     private val queue = PriorityQueue<Task>()
     private val seq = AtomicLong(0)
     private val running = AtomicBoolean(false)
-    private var lastError: String? = null
+    private val closed = AtomicBoolean(false)
+    @Volatile private var lastError: String? = null
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -41,7 +44,7 @@ class TaskScheduler(
             val budgetNs = frameBudgetMs * 1_000_000L
             var executed = 0
 
-            while (queue.isNotEmpty() && (System.nanoTime() - start) < budgetNs) {
+            while (running.get() && (System.nanoTime() - start) < budgetNs) {
                 val task = synchronized(queue) { queue.poll() } ?: break
                 try {
                     task.action()
@@ -58,10 +61,11 @@ class TaskScheduler(
                 elapsedMs >= frameBudgetMs -> "THROTTLED"
                 else -> "RUNNING"
             }
-            onStats(remaining, elapsedMs, status, lastError)
+            val errSnapshot = lastError
+            mainHandler.post { onStats(remaining, elapsedMs, status, errSnapshot) }
 
-            if (remaining > 0) {
-                handler.postDelayed(this, 16L) // Yield to UI/WebView frame
+            if (remaining > 0 && !closed.get() && running.get()) {
+                mainHandler.postDelayed({ if (!closed.get() && running.get()) worker.execute(tickRunnable) }, 16L)
             } else {
                 running.set(false)
             }
@@ -69,23 +73,26 @@ class TaskScheduler(
     }
 
     fun submit(label: String, priority: Priority = Priority.NORMAL, action: () -> Unit) {
+        if (closed.get()) return
         synchronized(queue) {
             queue.add(Task(seq.incrementAndGet(), label, priority, action))
         }
         if (running.compareAndSet(false, true)) {
-            handler.post(tickRunnable)
+            worker.execute(tickRunnable)
         }
     }
 
     fun clearAll() {
         synchronized(queue) { queue.clear() }
         running.set(false)
-        handler.removeCallbacks(tickRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
         lastError = null
-        onStats(0, 0, "IDLE", null)
+        mainHandler.post { onStats(0, 0, "IDLE", null) }
     }
 
     fun shutdown() {
+        closed.set(true)
         clearAll()
+        worker.shutdownNow()
     }
 }

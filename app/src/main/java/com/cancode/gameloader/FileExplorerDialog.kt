@@ -248,7 +248,7 @@ internal fun MainActivity.showFileActionsDialog(file: File, onChanged: () -> Uni
                         .setView(input)
                         .setPositiveButton("Rename") { _, _ ->
                             val name = input.text.toString().trim()
-                            if (name.isNotEmpty() && !name.contains("/")) {
+                            if (name.isNotEmpty() && !name.contains("/") && !name.contains("\\") && !name.contains("..") && name != ".") {
                                 val dest = File(file.parentFile, name)
                                 if (file.renameTo(dest)) {
                                     if (currentEditingFile?.absolutePath == file.absolutePath) {

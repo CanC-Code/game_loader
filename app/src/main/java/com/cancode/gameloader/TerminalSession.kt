@@ -102,7 +102,10 @@ class TerminalSession(
                                 onOutput("Python 3.11 (Chaquopy embedded). Use: python3 script.py  OR  python3 -c 'print(1+1)'\n")
                             }
                             rest.startsWith("-c ") -> {
-                                val code = rest.removePrefix("-c ").trim().trim('\'', '"')
+                                val raw = rest.removePrefix("-c ").trim()
+                                val code = if ((raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) ||
+                                    (raw.startsWith("\"") && raw.endsWith("\"") && raw.length >= 2)
+                                ) raw.substring(1, raw.length - 1) else raw
                                 builtins.callAttr("exec", code)
                             }
                             else -> {
