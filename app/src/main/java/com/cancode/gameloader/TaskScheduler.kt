@@ -65,7 +65,12 @@ class TaskScheduler(
             mainHandler.post { onStats(remaining, elapsedMs, status, errSnapshot) }
 
             if (remaining > 0 && !closed.get() && running.get()) {
-                mainHandler.postDelayed({ if (!closed.get() && running.get()) worker.execute(tickRunnable) }, 16L)
+                val reschedule = Runnable {
+                    if (!closed.get() && running.get() && synchronized(queue) { queue.isNotEmpty() }) {
+                        worker.execute(tickRunnable)
+                    }
+                }
+                mainHandler.postDelayed(reschedule, 16L)
             } else {
                 running.set(false)
             }
