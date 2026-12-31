@@ -352,6 +352,13 @@ class MainActivity : AppCompatActivity() {
                             obj.optDouble("depth", 0.45).toFloat()
                         )
                         JSONObject().put("ok", ok).put("runtime", "gles3").put("deformed", ok).toString()
+                    } else if (obj.optString("action") == "hud_state") {
+                        gameHud.hudScore = obj.optInt("score", 0)
+                        gameHud.hudShield = obj.optDouble("shield", 1.0).toFloat()
+                        gameHud.hudHull = obj.optDouble("hull", 1.0).toFloat()
+                        gameHud.hudText = obj.optString("text", "")
+                        runOnUiThread { gameHud.invalidate() }
+                        JSONObject().put("ok", true).toString()
                     } else if (obj.optString("action") == "gl_instances") {
                         val arr = obj.optJSONArray("items")
                         if (arr == null || arr.length() == 0) {

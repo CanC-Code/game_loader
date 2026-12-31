@@ -20,6 +20,10 @@ class GameHudView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     var onInput: ((String) -> Unit)? = null
+    @Volatile var hudScore: Int = 0
+    @Volatile var hudShield: Float = 1f
+    @Volatile var hudHull: Float = 1f
+    @Volatile var hudText: String = ""
 
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 3f; color = Color.argb(160, 80, 200, 255)
@@ -52,6 +56,22 @@ class GameHudView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        // native meters + status (fed via hud_state bridge action)
+        val barW = width * 0.34f
+        btnFill.color = Color.argb(120, 10, 14, 24)
+        canvas.drawRect(16f, 92f, 16f + barW, 106f, btnFill)
+        knob.color = Color.rgb(60, 200, 255)
+        canvas.drawRect(16f, 92f, 16f + barW * hudShield.coerceIn(0f, 1f), 106f, knob)
+        canvas.drawRect(16f, 112f, 16f + barW, 126f, btnFill)
+        knob.color = Color.rgb(255, 170, 60)
+        canvas.drawRect(16f, 112f, 16f + barW * hudHull.coerceIn(0f, 1f), 126f, knob)
+        knob.color = Color.argb(200, 110, 90, 230)
+        btnFill.color = Color.argb(70, 20, 24, 40)
+        label.textAlign = Paint.Align.LEFT; label.textSize = 34f
+        canvas.drawText(hudScore.toString(), 16f, 78f, label)
+        label.textSize = 26f
+        canvas.drawText(hudText, 16f, 158f, label)
+        label.textAlign = Paint.Align.CENTER
         // flight stick
         canvas.drawCircle(stickCx(), stickCy(), stickR(), ring)
         canvas.drawCircle(stickCx() + stickX * stickR() * 0.55f,
