@@ -839,6 +839,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<MaterialButton>(R.id.btnNewFile).setOnClickListener {
+            if (editorDirty) {
+                AlertDialog.Builder(this)
+                    .setTitle("Unsaved changes")
+                    .setMessage("You have unsaved edits. Save before creating a new file?")
+                    .setPositiveButton("Save") { _, _ -> saveEditorScript(runAfter = false) }
+                    .setNegativeButton("Discard") { _, _ -> editorDirty = false; findViewById<MaterialButton>(R.id.btnNewFile).performClick() }
+                    .setNeutralButton("Cancel", null)
+                    .show()
+                return@setOnClickListener
+            }
             val options = arrayOf(
                 "Blank File",
                 "Python CLI Script (.py)",

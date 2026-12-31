@@ -65,6 +65,24 @@ class GameAdapter(
         }
         val where = if (entry.safUri != null) "External folder" else "Internal"
         holder.meta.text = "$kind • $where"
+        holder.itemView.setOnLongClickListener {
+            val f = entry.localFile
+            val details = buildString {
+                appendLine("Name: ${entry.name}")
+                appendLine("Type: $kind")
+                appendLine("Location: $where")
+                if (f != null && f.exists()) {
+                    appendLine("Size: ${f.length() / 1024} KB")
+                    appendLine("Modified: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(f.lastModified()))}")
+                    if (f.isDirectory) appendLine("Files: ${f.walkTopDown().count { it.isFile }}")
+                }
+            }
+            android.app.AlertDialog.Builder(holder.itemView.context)
+                .setTitle("Details").setMessage(details)
+                .setPositiveButton("Play") { _, _ -> onPlay(entry) }
+                .setNegativeButton("Close", null).show()
+            true
+        }
         holder.btnPlay.setOnClickListener { onPlay(entry) }
         holder.btnEdit.setOnClickListener { onEdit(entry) }
         holder.btnDelete.setOnClickListener { onDelete(entry) }
