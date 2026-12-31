@@ -559,6 +559,7 @@ static const char *DEFAULT_FRAG_GLSL =
     "in vec3 v_pos;\n"
     "uniform float u_time;\n"
     "uniform vec2 u_res;\n"
+    "uniform vec3 u_tint;\n"
     "out vec4 fragColor;\n"
     "void main() {\n"
     "    vec3 n = normalize(v_norm);\n"
@@ -569,7 +570,7 @@ static const char *DEFAULT_FRAG_GLSL =
     "    vec3 hv = normalize(lightDir + viewDir);\n"
     "    float spec = pow(max(dot(n, hv), 0.0), 42.0) * 0.55;\n"
     "    float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35;\n"
-    "    vec3 base = vec3(0.62, 0.66, 0.72);\n"
+    "    vec3 base = u_tint;\n"
     "    vec3 col = base * (0.18 + 0.35 * hemi + 0.75 * diff) + spec + rim * vec3(0.45, 0.75, 1.0);\n"
     "    fragColor = vec4(col, 1.0);\n"
     "}\n";
@@ -847,6 +848,7 @@ static void *gl_render_thread(void *arg) {
             GLint u_mvp = glGetUniformLocation(prog, "u_mvp");
             GLint u_time = glGetUniformLocation(prog, "u_time");
             GLint u_res = glGetUniformLocation(prog, "u_res");
+            GLint u_tint = glGetUniformLocation(prog, "u_tint");
             GLint u_imp_pos = glGetUniformLocation(prog, "u_impact_pos");
             GLint u_imp_age = glGetUniformLocation(prog, "u_impact_time");
             float imp_x, imp_y, imp_z, imp_age;
@@ -858,9 +860,9 @@ static void *gl_render_thread(void *arg) {
             g_gl_impact_age += 0.0166f;
             inst_cnt = g_gl_instance_count;
             if (inst_cnt > 0 && g_gl_instances) {
-                inst_local = (float *)malloc((size_t)inst_cnt * 4 * sizeof(float));
+                inst_local = (float *)malloc((size_t)inst_cnt * 5 * sizeof(float));
                 if (inst_local) {
-                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 4 * sizeof(float));
+                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 5 * sizeof(float));
                 } else {
                     inst_cnt = 0;
                 }
@@ -873,13 +875,20 @@ static void *gl_render_thread(void *arg) {
             if (u_imp_pos >= 0) glUniform3f(u_imp_pos, imp_x, imp_y, imp_z);
             if (u_imp_age >= 0) glUniform1f(u_imp_age, imp_age);
 
+            if (u_tint >= 0) glUniform3f(u_tint, 0.62f, 0.66f, 0.72f);
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             for (int ii = 0; ii < inst_cnt; ii++) {
-                float ix = inst_local[ii * 4 + 0];
-                float iy = inst_local[ii * 4 + 1];
-                float iz = inst_local[ii * 4 + 2];
-                float is = inst_local[ii * 4 + 3];
+                float ix = inst_local[ii * 5 + 0];
+                float iy = inst_local[ii * 5 + 1];
+                float iz = inst_local[ii * 5 + 2];
+                float is = inst_local[ii * 5 + 3];
+                float tint = inst_local[ii * 5 + 4];
+                if (u_tint >= 0) {
+                    if (tint < 0.5f) glUniform3f(u_tint, 0.72f, 0.30f, 0.28f);
+                    else if (tint < 1.5f) glUniform3f(u_tint, 0.30f, 0.75f, 0.85f);
+                    else glUniform3f(u_tint, 0.45f, 0.42f, 0.40f);
+                }
                 float imodel[16], imvp[16];
                 mat4_model(imodel, t * 1.3f + (float)ii, t * 0.9f + (float)ii * 0.7f, 0.0f, is);
                 imodel[12] = ix; imodel[13] = iy; imodel[14] = iz;
@@ -1234,10 +1243,10 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
         return JNI_TRUE;
     }
     jsize len = (*env)->GetArrayLength(env, jdata);
-    int cnt = len / 4;
+    int cnt = len / 5;
     if (cnt > g_gl_instance_cap) {
         int new_cap = (cnt < 64) ? 64 : cnt;
-        float *nbuf = (float *)realloc(g_gl_instances, (size_t)new_cap * 4 * sizeof(float));
+        float *nbuf = (float *)realloc(g_gl_instances, (size_t)new_cap * 5 * sizeof(float));
         if (!nbuf) {
             pthread_mutex_unlock(&g_gl_state_mutex);
             return JNI_FALSE;

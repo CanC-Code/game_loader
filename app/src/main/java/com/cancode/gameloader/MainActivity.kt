@@ -359,7 +359,7 @@ class MainActivity : AppCompatActivity() {
                             JSONObject().put("ok", true).put("count", 0).toString()
                         } else {
                             val n = arr.length()
-                            val buf = FloatArray(n * 4)
+                            val buf = FloatArray(n * 5)
                             var k = 0
                             for (i in 0 until n) {
                                 val it = arr.optJSONArray(i) ?: continue
@@ -368,10 +368,11 @@ class MainActivity : AppCompatActivity() {
                                 buf[k++] = it.optDouble(1, 0.0).toFloat()
                                 buf[k++] = it.optDouble(2, 0.0).toFloat()
                                 buf[k++] = it.optDouble(3, 0.25).toFloat()
+                                buf[k++] = it.optDouble(4, 0.0).toFloat()
                             }
                             val payload = if (k == buf.size) buf else buf.copyOf(k)
                             nativeSetGlInstances(payload)
-                            JSONObject().put("ok", true).put("count", k / 4).toString()
+                            JSONObject().put("ok", true).put("count", k / 5).toString()
                         }
                     } else if (obj.optString("action") == "gl_mesh") {
                         val rel = obj.optString("path", "").trim()
