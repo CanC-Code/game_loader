@@ -18,17 +18,32 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
 
+    signingConfigs {
+        create("release") {
+            // CI/local signing via environment; never commit a keystore.
+            val ks = System.getenv("GAMELOADER_KEYSTORE")
+            if (!ks.isNullOrBlank()) {
+                storeFile = file(ks)
+                storePassword = System.getenv("GAMELOADER_STORE_PASSWORD")
+                keyAlias = System.getenv("GAMELOADER_KEY_ALIAS") ?: "gameloader"
+                keyPassword = System.getenv("GAMELOADER_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (!System.getenv("GAMELOADER_KEYSTORE").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

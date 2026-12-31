@@ -20,6 +20,7 @@ class GameHudView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     var onInput: ((String) -> Unit)? = null
+    @Volatile var active: Boolean = false
     @Volatile var hudScore: Int = 0
     @Volatile var hudShield: Float = 1f
     @Volatile var hudHull: Float = 1f
@@ -56,6 +57,7 @@ class GameHudView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (!active) return
         // native meters + status (fed via hud_state bridge action)
         val barW = width * 0.34f
         btnFill.color = Color.argb(120, 10, 14, 24)
@@ -102,6 +104,7 @@ class GameHudView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!active) return false // menus/close stay tappable
         val action = event.actionMasked
         val idx = event.actionIndex
         val id = event.getPointerId(idx)

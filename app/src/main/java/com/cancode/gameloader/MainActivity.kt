@@ -254,6 +254,7 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             nativeSurface.visibility = if (visible) View.VISIBLE else View.GONE
                             gameHud.visibility = if (visible) View.VISIBLE else View.GONE
+                            gameHud.active = visible
                             if (visible) gameHud.bringToFront()
                             gameWebView.setBackgroundColor(
                                 if (transparentWeb) android.graphics.Color.TRANSPARENT
@@ -357,6 +358,7 @@ class MainActivity : AppCompatActivity() {
                         gameHud.hudShield = obj.optDouble("shield", 1.0).toFloat()
                         gameHud.hudHull = obj.optDouble("hull", 1.0).toFloat()
                         gameHud.hudText = obj.optString("text", "")
+                        if (obj.has("active")) gameHud.active = obj.optBoolean("active", true)
                         runOnUiThread { gameHud.invalidate() }
                         JSONObject().put("ok", true).toString()
                     } else if (obj.optString("action") == "gl_instances") {
