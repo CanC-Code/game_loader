@@ -653,6 +653,12 @@
                 android:layout_height="match_parent"
                 android:visibility="gone" />
 
+            <com.cancode.gameloader.GameHudView
+                android:id="@+id/gameHud"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
             <WebView
                 android:id="@+id/gameWebView"
                 android:layout_width="match_parent"

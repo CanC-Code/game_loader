@@ -1,0 +1,139 @@
+package com.cancode.gameloader
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.hypot
+import kotlin.math.min
+
+/**
+ * Native HUD + touch overlay. A regular View above the GLES3 SurfaceView:
+ * predictable z-order, receives all gameplay touch, draws stick/buttons at
+ * native refresh. Reports input state via [onInput] as JSON for the sim.
+ */
+class GameHudView @JvmOverloads constructor(
+    context: Context, attrs: AttributeSet? = null
+) : View(context, attrs) {
+
+    var onInput: ((String) -> Unit)? = null
+
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 3f; color = Color.argb(160, 80, 200, 255)
+    }
+    private val knob = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 110, 90, 230) }
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE; textAlign = Paint.Align.CENTER; textSize = 30f
+        typeface = android.graphics.Typeface.MONOSPACE
+    }
+    private val btnFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(70, 20, 24, 40) }
+
+    private var stickId = -1; private var stickX = 0f; private var stickY = 0f
+    private var aimId = -1; private var aimX = 0f; private var aimY = 0f
+    private val pressed = mutableSetOf<String>()
+    private val btnIds = mutableMapOf<Int, String>()
+
+    private fun stickCx() = width * 0.20f
+    private fun stickCy() = height * 0.84f
+    private fun stickR() = min(width, height) * 0.16f
+    private fun aimCx() = width * 0.855f
+    private fun aimCy() = height * 0.885f
+    private fun aimR() = min(width, height) * 0.115f
+
+    private data class Btn(val name: String, val fx: Float, val fy: Float, val fr: Float, val color: Int)
+    private val buttons = listOf(
+        Btn("boost", 0.89f, 0.715f, 0.070f, Color.rgb(255, 170, 60)),
+        Btn("brake", 0.735f, 0.79f, 0.070f, Color.rgb(90, 230, 190)),
+        Btn("bomb", 0.89f, 0.79f, 0.070f, Color.rgb(255, 170, 60))
+    )
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        // flight stick
+        canvas.drawCircle(stickCx(), stickCy(), stickR(), ring)
+        canvas.drawCircle(stickCx() + stickX * stickR() * 0.55f,
+            stickCy() + stickY * stickR() * 0.55f, stickR() * 0.42f, knob)
+        // fire/aim stick
+        canvas.drawCircle(aimCx(), aimCy(), aimR(), ring)
+        canvas.drawCircle(aimCx() + aimX * aimR() * 0.5f,
+            aimCy() + aimY * aimR() * 0.5f, aimR() * 0.45f, knob)
+        label.textSize = aimR() * 0.34f
+        canvas.drawText("FIRE", aimCx(), aimCy() + label.textSize * 0.35f, label)
+        canvas.drawText("AIM", aimCx(), aimCy() + aimR() * 0.85f, label)
+        for (b in buttons) {
+            val cx = width * b.fx; val cy = height * b.fy; val r = min(width, height) * b.fr
+            canvas.drawCircle(cx, cy, r, btnFill)
+            ring.color = if (b.name in pressed) Color.WHITE else b.color
+            canvas.drawCircle(cx, cy, r, ring)
+            label.textSize = r * 0.36f
+            canvas.drawText(b.name.uppercase(), cx, cy + label.textSize * 0.35f, label)
+        }
+        ring.color = Color.argb(160, 80, 200, 255)
+    }
+
+    private fun emit() {
+        val json = "{\"stickX\":$stickX,\"stickY\":$stickY,\"aimX\":$aimX,\"aimY\":$aimY," +
+            "\"fire\":${aimId >= 0},\"boost\":${"boost" in pressed}," +
+            "\"brake\":${"brake" in pressed},\"bomb\":${"bomb" in pressed}}"
+        onInput?.invoke(json)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        val idx = event.actionIndex
+        val id = event.getPointerId(idx)
+        when (action) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val x = event.getX(idx); val y = event.getY(idx)
+                var handled = false
+                for (b in buttons) {
+                    val cx = width * b.fx; val cy = height * b.fy
+                    val r = min(width, height) * b.fr * 1.25f
+                    if (hypot(x - cx, y - cy) <= r) {
+                        pressed.add(b.name); btnIds[id] = b.name; handled = true; break
+                    }
+                }
+                if (!handled) {
+                    if (x < width * 0.5f && stickId < 0) {
+                        stickId = id; updateStick(x, y)
+                    } else if (aimId < 0) {
+                        aimId = id; updateAim(x, y)
+                    }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                for (i in 0 until event.pointerCount) {
+                    when (event.getPointerId(i)) {
+                        stickId -> updateStick(event.getX(i), event.getY(i))
+                        aimId -> updateAim(event.getX(i), event.getY(i))
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                btnIds.remove(id)?.let { pressed.remove(it) }
+                if (id == stickId) { stickId = -1; stickX = 0f; stickY = 0f }
+                if (id == aimId) { aimId = -1; aimX = 0f; aimY = 0f }
+                if (action == MotionEvent.ACTION_CANCEL) {
+                    pressed.clear(); btnIds.clear()
+                    stickId = -1; aimId = -1; stickX = 0f; stickY = 0f; aimX = 0f; aimY = 0f
+                }
+            }
+        }
+        emit(); invalidate()
+        return true
+    }
+
+    private fun updateStick(x: Float, y: Float) {
+        var dx = (x - stickCx()) / stickR(); var dy = (y - stickCy()) / stickR()
+        val m = hypot(dx, dy); if (m > 1f) { dx /= m; dy /= m }
+        stickX = dx; stickY = dy
+    }
+    private fun updateAim(x: Float, y: Float) {
+        var dx = (x - aimCx()) / aimR(); var dy = (y - aimCy()) / aimR()
+        val m = hypot(dx, dy); if (m > 1f) { dx /= m; dy /= m }
+        aimX = dx; aimY = dy
+    }
+}

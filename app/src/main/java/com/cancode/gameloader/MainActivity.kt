@@ -131,6 +131,7 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var editContainer: LinearLayout
     internal lateinit var webContainer: FrameLayout
     internal lateinit var nativeSurface: android.view.SurfaceView
+    internal lateinit var gameHud: GameHudView
     internal lateinit var gameWebView: WebView
     internal lateinit var gameRecycler: RecyclerView
     internal lateinit var emptyView: TextView
@@ -252,6 +253,8 @@ class MainActivity : AppCompatActivity() {
                         val clearHex = obj.optString("clear", "")
                         runOnUiThread {
                             nativeSurface.visibility = if (visible) View.VISIBLE else View.GONE
+                            gameHud.visibility = if (visible) View.VISIBLE else View.GONE
+                            if (visible) gameHud.bringToFront()
                             gameWebView.setBackgroundColor(
                                 if (transparentWeb) android.graphics.Color.TRANSPARENT
                                 else android.graphics.Color.parseColor("#0f1117")
@@ -562,6 +565,10 @@ class MainActivity : AppCompatActivity() {
         editContainer = findViewById(R.id.editContainer)
         webContainer = findViewById(R.id.webContainer)
         nativeSurface = findViewById<android.view.SurfaceView>(R.id.nativeSurface).apply {
+            isClickable = false
+            isFocusable = false
+            isFocusableInTouchMode = false
+            setZOrderMediaOverlay(false)
             holder.addCallback(object : android.view.SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: android.view.SurfaceHolder) {
                     setNativeSurfaceSafely(holder.surface)
@@ -579,6 +586,13 @@ class MainActivity : AppCompatActivity() {
                     setNativeSurfaceSafely(null)
                 }
             })
+        }
+        gameHud = findViewById<GameHudView>(R.id.gameHud).apply {
+            onInput = { json ->
+                runOnUiThread {
+                    try { gameWebView.evaluateJavascript("window.onNativeInput && window.onNativeInput($json)", null) } catch (_: Throwable) {}
+                }
+            }
         }
         gameWebView = findViewById<WebView>(R.id.gameWebView).apply {
             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
