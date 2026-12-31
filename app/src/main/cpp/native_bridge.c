@@ -1060,73 +1060,87 @@ Java_com_cancode_gameloader_MainActivity_nativeLoadGlMesh(
         return JNI_FALSE;
     }
 
-    const char *ps = NULL, *pe = NULL;
-    int pos_acc = -1, idx_acc = -1;
-    if (!glb_array_obj(json_buf, "primitives", 0, &ps, &pe)) {
-        /* Fallback: find first POSITION and indices anywhere in JSON */
-        glb_find_int(json_buf, json_buf + json_len, "POSITION", &pos_acc);
-        glb_find_int(json_buf, json_buf + json_len, "indices", &idx_acc);
-    } else {
-        glb_find_int(ps, pe, "POSITION", &pos_acc);
-        glb_find_int(ps, pe, "indices", &idx_acc);
+    /* Native-first GLB loader: merge EVERY node primitive, apply node
+       matrix, honor accessor byteOffset, normalize to unit bounds. */
+    float *verts = NULL; uint16_t *indices = NULL;
+    size_t vcap = 0, vcount = 0, icap = 0, icount = 0;
+    for (int node_i = 0; node_i < 512; node_i++) {
+        const char *ns = NULL, *ne = NULL;
+        if (!glb_array_obj(json_buf, "nodes", node_i, &ns, &ne)) break;
+        int mesh_i = -1;
+        if (!glb_find_int(ns, ne, "mesh", &mesh_i)) continue;
+        float m[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        const char *mp = strstr(ns, "\"matrix\"");
+        if (mp && mp < ne) {
+            mp = strchr(mp, '[');
+            if (mp) for (int k = 0; k < 16; k++) { char *e2; m[k] = strtof(mp + 1, &e2); mp = e2; }
+        }
+        const char *ms = NULL, *me = NULL;
+        if (!glb_array_obj(json_buf, "meshes", mesh_i, &ms, &me)) continue;
+        int pos_acc = -1, idx_acc = -1;
+        if (!glb_find_int(ms, me, "POSITION", &pos_acc)) continue;
+        if (!glb_find_int(ms, me, "indices", &idx_acc)) continue;
+        const char *as = NULL, *ae = NULL, *bvs = NULL, *bve = NULL;
+        int pos_bv=-1,pos_cnt=0,pos_off=0,acc_off=0, idx_bv=-1,idx_cnt=0,idx_off=0,iacc_off=0, comp=5123;
+        if (!glb_array_obj(json_buf,"accessors",pos_acc,&as,&ae)) continue;
+        glb_find_int(as,ae,"bufferView",&pos_bv); glb_find_int(as,ae,"count",&pos_cnt);
+        glb_find_int(as,ae,"byteOffset",&acc_off);
+        if (!glb_array_obj(json_buf,"bufferViews",pos_bv,&bvs,&bve)) continue;
+        glb_find_int(bvs,bve,"byteOffset",&pos_off);
+        if (!glb_array_obj(json_buf,"accessors",idx_acc,&as,&ae)) continue;
+        glb_find_int(as,ae,"bufferView",&idx_bv); glb_find_int(as,ae,"count",&idx_cnt);
+        glb_find_int(as,ae,"byteOffset",&iacc_off); glb_find_int(as,ae,"componentType",&comp);
+        if (!glb_array_obj(json_buf,"bufferViews",idx_bv,&bvs,&bve)) continue;
+        glb_find_int(bvs,bve,"byteOffset",&idx_off);
+        pos_off += acc_off; idx_off += iacc_off;
+        if (pos_cnt <= 0 || idx_cnt <= 0) continue;
+        if ((uint64_t)pos_off + (uint64_t)pos_cnt*12ULL > bin_len) continue;
+        int isz = comp == 5125 ? 4 : 2;
+        if ((uint64_t)idx_off + (uint64_t)idx_cnt*isz > bin_len) continue;
+        if (vcount + pos_cnt > vcap) { vcap = (vcount + pos_cnt) * 2 + 64;
+            verts = realloc(verts, vcap * 6 * sizeof(float)); if (!verts) break; }
+        if (icount + idx_cnt > icap) { icap = (icount + idx_cnt) * 2 + 64;
+            indices = realloc(indices, icap * sizeof(uint16_t)); if (!indices) break; }
+        const float *raw = (const float *)(bin_buf + pos_off);
+        size_t base = vcount;
+        for (int i = 0; i < pos_cnt; i++) {
+            float x = raw[i*3], y = raw[i*3+1], z = raw[i*3+2];
+            float *v = verts + (vcount + i) * 6;
+            v[0] = m[0]*x + m[4]*y + m[8]*z + m[12];
+            v[1] = m[1]*x + m[5]*y + m[9]*z + m[13];
+            v[2] = m[2]*x + m[6]*y + m[10]*z + m[14];
+            v[3] = v[4] = v[5] = 0;
+        }
+        vcount += pos_cnt;
+        for (int i = 0; i < idx_cnt; i++) {
+            uint32_t ix = isz == 4 ? ((const uint32_t *)(bin_buf + idx_off))[i]
+                                   : ((const uint16_t *)(bin_buf + idx_off))[i];
+            indices[icount++] = (uint16_t)(base + ix);
+        }
     }
-
-    const char *as = NULL, *ae = NULL, *bvs = NULL, *bve = NULL;
-    int pos_bv = -1, pos_cnt = 0, pos_off = 0, pos_len = 0;
-    int idx_bv = -1, idx_cnt = 0, idx_off = 0, idx_len = 0;
-
-    if (pos_acc < 0 || idx_acc < 0 ||
-        !glb_array_obj(json_buf, "accessors", pos_acc, &as, &ae) ||
-        !glb_find_int(as, ae, "bufferView", &pos_bv) ||
-        !glb_find_int(as, ae, "count", &pos_cnt) ||
-        !glb_array_obj(json_buf, "bufferViews", pos_bv, &bvs, &bve) ||
-        !glb_find_int(bvs, bve, "byteOffset", &pos_off) ||
-        !glb_find_int(bvs, bve, "byteLength", &pos_len) ||
-        !glb_array_obj(json_buf, "accessors", idx_acc, &as, &ae) ||
-        !glb_find_int(as, ae, "bufferView", &idx_bv) ||
-        !glb_find_int(as, ae, "count", &idx_cnt) ||
-        !glb_array_obj(json_buf, "bufferViews", idx_bv, &bvs, &bve) ||
-        !glb_find_int(bvs, bve, "byteOffset", &idx_off) ||
-        !glb_find_int(bvs, bve, "byteLength", &idx_len)) {
-        free(json_buf); free(bin_buf);
-        return JNI_FALSE;
-    }
-
-    if (pos_cnt <= 0 || idx_cnt <= 0 || pos_off < 0 || idx_off < 0 ||
-        (uint64_t)pos_off + (uint64_t)pos_cnt * 12ULL > (uint64_t)bin_len ||
-        (uint64_t)idx_off + (uint64_t)idx_cnt * 2ULL > (uint64_t)bin_len) {
-        free(json_buf); free(bin_buf);
-        return JNI_FALSE;
-    }
-
-    const float *raw_pos = (const float *)(bin_buf + pos_off);
-    const uint16_t *raw_idx = (const uint16_t *)(bin_buf + idx_off);
-
-    float *verts = (float *)calloc((size_t)pos_cnt * 6, sizeof(float));
-    uint16_t *indices = (uint16_t *)malloc((size_t)idx_cnt * sizeof(uint16_t));
-    if (!verts || !indices) {
+    if (!verts || !indices || vcount == 0 || icount == 0) {
         free(verts); free(indices); free(json_buf); free(bin_buf);
         return JNI_FALSE;
     }
-
-    for (int i = 0; i < pos_cnt; i++) {
-        verts[i * 6 + 0] = raw_pos[i * 3 + 0];
-        verts[i * 6 + 1] = raw_pos[i * 3 + 1];
-        verts[i * 6 + 2] = raw_pos[i * 3 + 2];
+    /* normalize bounds to ~2 units, centered */
+    float mn[3] = {1e9f,1e9f,1e9f}, mx[3] = {-1e9f,-1e9f,-1e9f};
+    for (size_t i = 0; i < vcount; i++) for (int a = 0; a < 3; a++) {
+        float c = verts[i*6+a]; if (c < mn[a]) mn[a] = c; if (c > mx[a]) mx[a] = c; }
+    float ext = 0; for (int a = 0; a < 3; a++) if (mx[a]-mn[a] > ext) ext = mx[a]-mn[a];
+    float nsc = ext > 0 ? 2.0f / ext : 1.0f;
+    for (size_t i = 0; i < vcount; i++) for (int a = 0; a < 3; a++)
+        verts[i*6+a] = (verts[i*6+a] - (mn[a]+mx[a])*0.5f) * nsc;
+    for (size_t i = 0; i + 2 < icount; i += 3) {
+        uint16_t i0 = indices[i], i1 = indices[i+1], i2 = indices[i+2];
+        if (i0 >= vcount || i1 >= vcount || i2 >= vcount) continue;
+        float ax = verts[i1*6]-verts[i0*6], ay = verts[i1*6+1]-verts[i0*6+1], az = verts[i1*6+2]-verts[i0*6+2];
+        float bx = verts[i2*6]-verts[i0*6], by = verts[i2*6+1]-verts[i0*6+1], bz = verts[i2*6+2]-verts[i0*6+2];
+        float nx = ay*bz-az*by, ny = az*bx-ax*bz, nz = ax*by-ay*bx;
+        verts[i0*6+3]+=nx; verts[i0*6+4]+=ny; verts[i0*6+5]+=nz;
+        verts[i1*6+3]+=nx; verts[i1*6+4]+=ny; verts[i1*6+5]+=nz;
+        verts[i2*6+3]+=nx; verts[i2*6+4]+=ny; verts[i2*6+5]+=nz;
     }
-    memcpy(indices, raw_idx, (size_t)idx_cnt * sizeof(uint16_t));
-
-    /* Accumulate triangle normals for smooth shading */
-    for (int i = 0; i + 2 < idx_cnt; i += 3) {
-        uint16_t i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2];
-        if (i0 >= pos_cnt || i1 >= pos_cnt || i2 >= pos_cnt) continue;
-        float ax = verts[i1*6+0] - verts[i0*6+0], ay = verts[i1*6+1] - verts[i0*6+1], az = verts[i1*6+2] - verts[i0*6+2];
-        float bx = verts[i2*6+0] - verts[i0*6+0], by = verts[i2*6+1] - verts[i0*6+1], bz = verts[i2*6+2] - verts[i0*6+2];
-        float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-        verts[i0*6+3] += nx; verts[i0*6+4] += ny; verts[i0*6+5] += nz;
-        verts[i1*6+3] += nx; verts[i1*6+4] += ny; verts[i1*6+5] += nz;
-        verts[i2*6+3] += nx; verts[i2*6+4] += ny; verts[i2*6+5] += nz;
-    }
+    int pos_cnt = (int)vcount, idx_cnt = (int)icount;
 
     free(json_buf);
     free(bin_buf);
