@@ -395,7 +395,11 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     PicocIncludeAllSystemHeaders(&pc);
 
     if (PicocPlatformSetExitPoint(&pc) == 0) {
-        PicocParse(&pc, "script.c", code, (int)code_len, 1, 0, 1, 1);
+        /* CleanupSource=0: WE own `code` and free it below. With 1, PicoC
+           frees it in PicocCleanup and our free() is a double-free abort
+           that kills the whole app on any C run (incl. cartridge
+           preflight). EnableDebugger=0: no interactive debugger on device. */
+        PicocParse(&pc, "script.c", code, (int)code_len, 1, 0, 0, 0);
         char *pc_argv[] = { "script.c", NULL };
         PicocCallMain(&pc, 1, pc_argv);
     }

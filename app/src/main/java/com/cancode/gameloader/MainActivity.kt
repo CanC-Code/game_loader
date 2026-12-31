@@ -587,6 +587,21 @@ class MainActivity : AppCompatActivity() {
                     val scheme = request?.url?.scheme?.lowercase()
                     return scheme != "file" && scheme != "about" && scheme != "data"
                 }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?,
+                    error: android.webkit.WebResourceError?
+                ) {
+                    // A failed cartridge load must say so, not sit black.
+                    if (request?.isForMainFrame == true) {
+                        val msg = "Web load error: ${error?.description ?: "unknown"} (${request.url})"
+                        outputView.text = msg
+                        android.widget.Toast.makeText(
+                            this@MainActivity, msg, android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
@@ -1180,12 +1195,12 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(android.graphics.Color.parseColor("#e2e8f0"))
                 setBackgroundColor(android.graphics.Color.parseColor("#1e2235"))
                 setOnClickListener {
-                    editFileName.setText(file.name)
-                    editCodeArea.setText(file.readText())
                     val ext = file.extension.lowercase()
                     if (ext in setOf("py", "html", "js", "lua", "c")) {
                         applyEditorLang?.invoke(ext, false) ?: run { editorLang = ext }
                     }
+                    editFileName.setText(file.name)
+                    editCodeArea.setText(file.readText())
                 }
             }
             val lp = LinearLayout.LayoutParams(

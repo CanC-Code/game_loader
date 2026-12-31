@@ -140,8 +140,6 @@ internal fun MainActivity.openInEditor(entry: GameEntry) {
                 f.name
             }
         } ?: entry.name
-        editFileName.setText(displayName)
-        editCodeArea.setText(content)
         val lang = when (entry.ext) {
             "htm" -> "html"
             "h" -> "c"
@@ -150,6 +148,8 @@ internal fun MainActivity.openInEditor(entry: GameEntry) {
         if (lang in setOf("py", "html", "js", "lua", "c")) {
             applyEditorLang?.invoke(lang, false) ?: run { editorLang = lang }
         }
+        editFileName.setText(displayName)
+        editCodeArea.setText(content)
         setMode(editMode = true)
     } catch (e: Throwable) {
         outputView.text = "Edit error: ${e.message ?: "could not open ${entry.name}"}"

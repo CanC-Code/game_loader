@@ -185,6 +185,24 @@ struct LibraryFunction MathFunctions[] =
      {MathSqrt, "float sqrt(float);"},
      {MathTan,  "float tan(float);"},
      {MathTanh, "float tanh(float);"},
+     /* float variants: same implementations, C99 names game code uses */
+     {MathAcos, "float acosf(float);"},
+     {MathAsin, "float asinf(float);"},
+     {MathAtan, "float atanf(float);"},
+     {MathAtan2, "float atan2f(float, float);"},
+     {MathCeil, "float ceilf(float);"},
+     {MathCos,  "float cosf(float);"},
+     {MathExp,  "float expf(float);"},
+     {MathFabs, "float fabsf(float);"},
+     {MathFloor,"float floorf(float);"},
+     {MathFmod, "float fmodf(float, float);"},
+     {MathLog,  "float logf(float);"},
+     {MathLog10,"float log10f(float);"},
+     {MathPow,  "float powf(float,float);"},
+     {MathRound,"float roundf(float);"},
+     {MathSin,  "float sinf(float);"},
+     {MathSqrt, "float sqrtf(float);"},
+     {MathTan,  "float tanf(float);"},
      {NULL,  NULL }
 };
 

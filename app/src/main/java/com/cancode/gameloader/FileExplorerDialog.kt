@@ -154,12 +154,12 @@ internal fun MainActivity.openFileInEditor(f: File) {
             f.name
         }
         currentEditingFile = f
-        editFileName.setText(rel)
-        editCodeArea.setText(f.readText())
         val ext = f.extension.lowercase()
         if (ext in setOf("py", "html", "js", "lua", "c")) {
             applyEditorLang?.invoke(ext, false) ?: run { editorLang = ext }
         }
+        editFileName.setText(rel)
+        editCodeArea.setText(f.readText())
         setMode(editMode = true)
     } catch (e: Throwable) {
         outputView.text = "Read error: ${e.message}"

@@ -157,7 +157,13 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
                     for (cf in cFiles) {
                         val out = try {
                             nativeCall("preflight:" + cf.name)
-                            runC(cf.readText(), dir.absolutePath)
+                            val src = cf.readText()
+                            // Kernel sources define functions, no main():
+                            // stub one so preflight validates instead of
+                            // reporting "main() is not defined".
+                            val runnable = if (Regex("\\bmain\\s*\\(").containsMatchIn(src)) src
+                                else src + "\nint main() { return 0; }\n"
+                            runC(runnable, dir.absolutePath)
                         } catch (e: Throwable) {
                             "C err: ${e.message ?: e.javaClass.simpleName}"
                         }
