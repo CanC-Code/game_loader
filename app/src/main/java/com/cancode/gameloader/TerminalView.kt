@@ -39,6 +39,41 @@ class TerminalView(
             setTextIsSelectable(true)
             text = "Game Loader Terminal (no /tmp; TMPDIR=cache/term_tmp)\nType 'help', 'ls -la', 'cat', 'grep', 'sed', or 'termux'.\n\n"
         }
+        // Header: title + Copy all / Clear for the full terminal output
+        val header = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(16, 6, 8, 6)
+        }
+        header.addView(TextView(context).apply {
+            text = "TERMINAL"
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+            typeface = Typeface.DEFAULT_BOLD
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(Button(context).apply {
+            text = "Copy all"
+            textSize = 11f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#00D4AA"))
+            setBackgroundColor(Color.TRANSPARENT)
+            minWidth = 0; minimumWidth = 0
+            setPadding(20, 4, 20, 4)
+            setOnClickListener { copyAllOutput() }
+        })
+        header.addView(Button(context).apply {
+            text = "Clear"
+            textSize = 11f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#7DD3FC"))
+            setBackgroundColor(Color.TRANSPARENT)
+            minWidth = 0; minimumWidth = 0
+            setPadding(20, 4, 20, 4)
+            setOnClickListener { outputText.text = "" }
+        })
+        addView(header)
+
         scrollView.addView(outputText)
         addView(scrollView, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -109,6 +144,18 @@ class TerminalView(
         inputRow.addView(inputEdit, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         inputRow.addView(runBtn)
         addView(inputRow)
+    }
+
+    fun copyAllOutput() {
+        val text = outputText.text?.toString().orEmpty()
+        if (text.isEmpty()) {
+            Toast.makeText(context, "Nothing to copy", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Game Loader terminal", text))
+        Toast.makeText(context, "Copied ${text.length} chars to clipboard", Toast.LENGTH_SHORT).show()
     }
 
     private fun handleExtraKey(k: String) {

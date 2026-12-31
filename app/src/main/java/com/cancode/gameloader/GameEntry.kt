@@ -54,8 +54,17 @@ class GameAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) {
         val entry = items[position]
         holder.badge.text = entry.badge
-        holder.title.text = entry.name.substringBeforeLast('.')
-        holder.meta.text = if (entry.safUri != null) "${entry.name} • External Folder" else "${entry.name} • Internal"
+        holder.title.text = entry.name.removeSuffix(" [PROJ]").substringBeforeLast('.')
+        val kind = when {
+            entry.isProject -> "Project cartridge"
+            entry.isWeb -> "Web game"
+            entry.isLua -> "Lua script"
+            entry.isC -> "C program"
+            entry.ext == "py" -> "Python script"
+            else -> entry.ext.uppercase().ifBlank { "File" }
+        }
+        val where = if (entry.safUri != null) "External folder" else "Internal"
+        holder.meta.text = "$kind • $where"
         holder.btnPlay.setOnClickListener { onPlay(entry) }
         holder.btnEdit.setOnClickListener { onEdit(entry) }
         holder.btnDelete.setOnClickListener { onDelete(entry) }

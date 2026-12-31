@@ -134,6 +134,19 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var gameWebView: WebView
     internal lateinit var gameRecycler: RecyclerView
     internal lateinit var emptyView: TextView
+    internal fun copyToClipboard(label: String, text: String) {
+        if (text.isEmpty()) {
+            android.widget.Toast.makeText(this, "Nothing to copy", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+        android.widget.Toast.makeText(
+            this, "Copied ${text.length} chars to clipboard", android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+
     internal lateinit var outputView: TextView
     internal lateinit var consoleInput: EditText
     internal lateinit var editFileName: EditText
@@ -669,6 +682,9 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<TextView>(R.id.btnClearConsole).setOnClickListener {
             outputView.text = ""
+        }
+        findViewById<TextView>(R.id.btnCopyConsole).setOnClickListener {
+            copyToClipboard("Game Loader console", outputView.text?.toString().orEmpty())
         }
         findViewById<TextView>(R.id.btnStopRun).setOnClickListener {
             currentTask?.cancel(true)

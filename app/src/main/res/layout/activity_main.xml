@@ -138,8 +138,8 @@
                 android:id="@+id/librarySearchInput"
                 android:layout_width="match_parent"
                 android:layout_height="36dp"
-                android:layout_marginHorizontal="12dp"
                 android:layout_marginTop="6dp"
+                android:layout_marginBottom="8dp"
                 android:background="#121622"
                 android:hint="Search games, cartridges, scripts..."
                 android:imeOptions="actionSearch"
@@ -257,6 +257,17 @@
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/btnCopyConsole"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="4dp"
+                        android:text="Copy"
+                        android:textColor="@color/accent_secondary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
                         android:id="@+id/btnStopRun"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -286,6 +297,7 @@
                     android:fontFamily="monospace"
                     android:padding="12dp"
                     android:scrollbars="vertical"
+                    android:textIsSelectable="true"
                     android:text="Ready. Select a game or tap ☰ → Add Starter Templates."
                     android:textColor="@color/accent_secondary"
                     android:textSize="12sp" />
@@ -649,15 +661,16 @@
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="bottom|end"
-                android:layout_margin="12dp"
+                android:layout_gravity="top|end"
+                android:layout_margin="8dp"
+                android:alpha="0.88"
                 android:orientation="horizontal">
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnTogglePad"
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="32dp"
                     android:layout_marginEnd="6dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
@@ -669,7 +682,7 @@
                     android:id="@+id/btnReloadWeb"
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="32dp"
                     android:layout_marginEnd="6dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
@@ -681,7 +694,7 @@
                     android:id="@+id/btnCloseWeb"
                     style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="32dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
                     android:minWidth="0dp"
