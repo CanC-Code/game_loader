@@ -4,10 +4,6 @@ import java.io.File
 
 object FileRoutingGuard {
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "bmp", "gif", "ppm")
-    private val TEXT_EXTS = setOf(
-        "py", "html", "htm", "js", "mjs", "css", "json", "lua",
-        "c", "h", "cpp", "txt", "md", "xml", "gradle", "kts", "pxseq", "seq", "sh"
-    )
 
     fun isImage(file: File): Boolean {
         val ext = file.extension.lowercase()
@@ -31,13 +27,6 @@ object FileRoutingGuard {
         } catch (_: Exception) {
             true
         }
-    }
-
-    fun isSafeText(file: File): Boolean {
-        if (!file.isFile) return false
-        if (isImage(file)) return false
-        if (file.extension.lowercase() in TEXT_EXTS && !isBinary(file)) return true
-        return !isBinary(file)
     }
 
     private fun hasImageMagic(file: File): Boolean {

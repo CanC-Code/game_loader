@@ -1,3 +1,18 @@
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local review snapshots and backups
+.review/
+*.bak
+
 # Python-specific ignores
 __pycache__/
 *.pyc

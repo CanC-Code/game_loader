@@ -4,21 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.widget.ImageView
-import android.graphics.BitmapFactory
 import java.util.concurrent.ConcurrentHashMap
-import android.text.style.ForegroundColorSpan
 import android.view.HapticFeedbackConstants
 import android.content.pm.ActivityInfo
-import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.Spannable
 import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.text.method.ScrollingMovementMethod
-import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.view.MotionEvent
 import android.webkit.ConsoleMessage
@@ -38,7 +32,6 @@ import androidx.core.view.GravityCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.documentfile.provider.DocumentFile
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -47,14 +40,8 @@ import com.chaquo.python.android.AndroidPlatform
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.navigation.NavigationView
 import org.json.JSONObject
-import org.luaj.vm2.lib.jse.JsePlatform
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
-import java.util.zip.ZipEntry
 import android.media.MediaPlayer
-import java.io.PrintStream
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import androidx.core.view.ViewCompat
@@ -62,11 +49,30 @@ import androidx.core.view.ViewCompat
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        init {
-            try {
-                System.loadLibrary("gameloader_native")
-            } catch (_: Throwable) {
-            }
+        // False when the native library failed to load (e.g. unsupported ABI).
+        // Lifecycle/surface cleanup must check this before calling into JNI,
+        // otherwise cleanup itself throws UnsatisfiedLinkError.
+        val nativeLoaded: Boolean = try {
+            System.loadLibrary("gameloader_native")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun setNativeSurfaceSafely(surface: android.view.Surface?) {
+        if (!nativeLoaded) return
+        try {
+            nativeSetSurface(surface)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun stopNativeGlLoopSafely() {
+        if (!nativeLoaded) return
+        try {
+            nativeStopGlLoop()
+        } catch (_: Throwable) {
         }
     }
 
@@ -517,14 +523,14 @@ class MainActivity : AppCompatActivity() {
         nativeSurface = findViewById<android.view.SurfaceView>(R.id.nativeSurface).apply {
             holder.addCallback(object : android.view.SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: android.view.SurfaceHolder) {
-                    nativeSetSurface(holder.surface)
+                    setNativeSurfaceSafely(holder.surface)
                 }
                 override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
-                    nativeSetSurface(holder.surface)
+                    setNativeSurfaceSafely(holder.surface)
                 }
                 override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
-                    nativeStopGlLoop()
-                    nativeSetSurface(null)
+                    stopNativeGlLoopSafely()
+                    setNativeSurfaceSafely(null)
                 }
             })
         }
@@ -1059,9 +1065,19 @@ class MainActivity : AppCompatActivity() {
         terminalDialog?.dismiss()
         previewPlayer?.release()
         previewPlayer = null
-        nativeStopGlLoop()
-        nativeSetSurface(null)
-        scheduler.shutdown()
+        stopNativeGlLoopSafely()
+        setNativeSurfaceSafely(null)
+        if (::gameWebView.isInitialized) {
+            // PyBridge is an inner class holding this Activity; detach it and
+            // destroy the WebView so neither outlives the Activity.
+            (gameWebView.parent as? android.view.ViewGroup)?.removeView(gameWebView)
+            gameWebView.stopLoading()
+            gameWebView.removeJavascriptInterface("GameBridge")
+            gameWebView.loadUrl("about:blank")
+            gameWebView.destroy()
+        }
+        currentTask?.cancel(true)
+        if (::scheduler.isInitialized) scheduler.shutdown()
         executor.shutdownNow()
         super.onDestroy()
     }

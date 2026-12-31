@@ -1,6 +1,6 @@
 GAME LOADER (com.cancode.gameloader) - MULTILINGUAL ENGINE README
 ====================================================================
-Branch: main | Commit: d7a6424 | Platform: Android (minSdk 24, compileSdk/targetSdk 34)
+Branch: main | Platform: Android (minSdk 24, compileSdk/targetSdk 34)
 
 1. OVERVIEW
 -----------
@@ -61,11 +61,12 @@ web/canvas workspaces, binary-safe media inspection, and an embedded shell.
 - Confirm refreshGamesLibrary() / refreshList() preserves allGames/games after
   terminal mv/cp/rm/mkdir operations.
 
-6. TERMUX VERIFICATION COMMANDS (NO /TMP)
-----------------------------------------
+6. VERIFICATION COMMANDS (NO /TMP)
+----------------------------------
   git status -sb
-  ./gradlew :app:compileDebugKotlin
+  gradle :app:compileDebugKotlin
   grep -rn "addJavascriptInterface\|Java_com_cancode" app/src/main/
+  (No Gradle wrapper in the repo yet; CI installs Gradle 8.7 + JDK 17.)
 7. AUTHORING & ROUTING NOTES
 ----------------------------
 - Binary assets (.png, .jpg, .webp, .ppm) must stay out of code/Python editors;

@@ -8,6 +8,9 @@ import traceback
 
 SUPPORTED_EXTS = (".py", ".html", ".htm", ".js", ".lua", ".c")
 _BRIDGE_STATE = {"count": 0, "last": "ready"}
+# REPL variables persist across eval_expr calls, in their own namespace so
+# they can't collide with (or overwrite) bridge state.
+_REPL_GLOBALS = {}
 
 
 def list_games(games_dir: str) -> list[str]:
@@ -44,11 +47,11 @@ def eval_expr(code: str) -> str:
     try:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             try:
-                res = eval(code, _BRIDGE_STATE)
+                res = eval(code, _REPL_GLOBALS)
                 if res is not None:
                     print(repr(res))
             except SyntaxError:
-                exec(code, _BRIDGE_STATE)
+                exec(code, _REPL_GLOBALS)
     except Exception:
         traceback.print_exc(file=buf)
     return buf.getvalue() or "(ok)"
@@ -73,7 +76,12 @@ def handle_bridge(payload_json: str, work_dir: str = "") -> str:
             return json.dumps({"ok": True, "output": out})
 
         if action == "run_file" and work_dir:
-            target = os.path.join(work_dir, str(msg.get("file", "")))
+            base = os.path.realpath(work_dir)
+            target = os.path.realpath(os.path.join(base, str(msg.get("file", ""))))
+            # Same canonical-path guard the Kotlin bridge uses: the file
+            # must stay inside the active cartridge directory.
+            if os.path.commonpath([base, target]) != base:
+                return json.dumps({"ok": False, "error": "File outside cartridge"})
             if os.path.isfile(target):
                 return json.dumps({"ok": True, "output": run_script(target)})
             return json.dumps({"ok": False, "error": f"File not found: {target}"})

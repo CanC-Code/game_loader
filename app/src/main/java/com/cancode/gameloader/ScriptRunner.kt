@@ -1,61 +1,12 @@
 package com.cancode.gameloader
 
-import android.annotation.SuppressLint
-import android.content.Intent
-import android.net.Uri
-import android.os.Bundle
-import android.widget.ImageView
-import android.graphics.BitmapFactory
-import java.util.concurrent.ConcurrentHashMap
-import android.text.style.ForegroundColorSpan
-import android.view.HapticFeedbackConstants
-import android.content.pm.ActivityInfo
-import android.provider.OpenableColumns
-import android.text.Editable
-import android.text.Spannable
-import android.text.TextWatcher
-import android.text.style.BackgroundColorSpan
-import android.text.method.ScrollingMovementMethod
-import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewGroup
-import android.webkit.JavascriptInterface
-import android.view.MotionEvent
-import android.webkit.ConsoleMessage
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.ImageButton
-import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.GravityCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.documentfile.provider.DocumentFile
-import androidx.drawerlayout.widget.DrawerLayout
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.navigation.NavigationView
-import org.json.JSONObject
 import org.luaj.vm2.lib.jse.JsePlatform
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
-import java.util.zip.ZipEntry
-import android.media.MediaPlayer
 import java.io.PrintStream
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
 
 internal fun MainActivity.evalLua(code: String): String {
     return try {
@@ -176,8 +127,13 @@ internal fun MainActivity.runEntry(entry: GameEntry) {
 
 
 internal fun MainActivity.saveEditorScript(runAfter: Boolean) {
-    val rawName = editFileName.text.toString().trim().replace("\\", "/").replace("..", "")
-    val lastSegment = rawName.substringAfterLast('/')
+    // Keep the editor filename inside the games folder: drop empty, "." and
+    // ".." segments so absolute paths and traversal can't escape it.
+    val segments = editFileName.text.toString().trim().replace("\\", "/")
+        .split('/')
+        .filter { it.isNotBlank() && it != "." && it != ".." }
+    val rawName = segments.joinToString("/")
+    val lastSegment = segments.lastOrNull() ?: ""
     val fileName = when {
         rawName.isEmpty() -> "script_${System.currentTimeMillis()}.$editorLang"
         lastSegment.contains('.') && lastSegment.substringAfterLast('.').isNotEmpty() -> rawName
@@ -185,32 +141,44 @@ internal fun MainActivity.saveEditorScript(runAfter: Boolean) {
     }
     val code = editCodeArea.text.toString()
 
+    fun internalFile(): File {
+        val base = internalGamesDir.canonicalFile
+        val candidate = File(base, fileName).canonicalFile
+        val safe = if (candidate.path.startsWith(base.path + File.separator)) {
+            candidate
+        } else {
+            File(base, fileName.substringAfterLast('/'))
+        }
+        return safe.apply { parentFile?.mkdirs(); writeText(code) }
+    }
+
     val folderUri = getSavedFolderUri()
+    var savedName = fileName
     val entry = if (folderUri != null) {
+        // SAF folders are flat here: save under the plain file name only.
+        val safName = fileName.substringAfterLast('/')
         val tree = DocumentFile.fromTreeUri(this, folderUri)
-        val existing = tree?.findFile(fileName)
-        val mime = if (fileName.endsWith(".html") || fileName.endsWith(".htm")) "text/html" else "text/plain"
-        val target = existing ?: tree?.createFile(mime, fileName)
+        val existing = tree?.findFile(safName)
+        val mime = if (safName.endsWith(".html") || safName.endsWith(".htm")) "text/html" else "text/plain"
+        val target = existing ?: tree?.createFile(mime, safName)
         if (target != null) {
             contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
                 out.write(code.toByteArray())
             }
-            GameEntry(fileName, null, target.uri)
+            savedName = safName
+            GameEntry(safName, null, target.uri)
         } else {
-            val fallback = File(internalGamesDir, fileName).apply { parentFile?.mkdirs(); writeText(code) }
-            GameEntry(fileName, fallback, null)
+            GameEntry(fileName, internalFile(), null)
         }
     } else {
-        val file = File(internalGamesDir, fileName).apply { parentFile?.mkdirs(); writeText(code) }
-        GameEntry(fileName, file, null)
+        GameEntry(fileName, internalFile(), null)
     }
 
-    editFileName.setText(fileName)
+    editFileName.setText(savedName)
     refreshList()
-    outputView.text = "Saved: $fileName"
+    outputView.text = "Saved: $savedName"
     if (runAfter) {
         setMode(editMode = false)
         runEntry(entry)
     }
 }
-

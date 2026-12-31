@@ -1,7 +1,5 @@
 package com.cancode.gameloader
 
-import android.graphics.Color
-import android.text.Editable
 import android.text.Spannable
 import android.text.style.ForegroundColorSpan
 import com.chaquo.python.Python
