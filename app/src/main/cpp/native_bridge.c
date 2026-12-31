@@ -560,8 +560,19 @@ static const char *DEFAULT_FRAG_GLSL =
     "uniform float u_time;\n"
     "uniform vec2 u_res;\n"
     "uniform vec3 u_tint;\n"
+    "uniform float u_sky;\n"
     "out vec4 fragColor;\n"
     "void main() {\n"
+    "    if (u_sky > 0.5) {\n"
+    "        vec2 uv = gl_FragCoord.xy / u_res;\n"
+    "        vec3 col = mix(vec3(0.01,0.02,0.05), vec3(0.05,0.10,0.18), uv.y);\n"
+    "        vec2 g = floor(gl_FragCoord.xy / 3.0);\n"
+    "        float h = fract(sin(dot(g, vec2(12.9898,78.233))) * 43758.5453);\n"
+    "        if (h > 0.997) col += vec3(0.9) * (0.5 + 0.5 * sin(u_time * 2.0 + h * 40.0));\n"
+    "        float neb = sin(uv.x * 6.0 + u_time * 0.02) * sin(uv.y * 5.0 - u_time * 0.015);\n"
+    "        col += vec3(0.03, 0.01, 0.06) * max(neb, 0.0);\n"
+    "        fragColor = vec4(col, 1.0); return;\n"
+    "    }\n"
     "    vec3 n = normalize(v_norm);\n"
     "    vec3 lightDir = normalize(vec3(0.6, 0.8, 1.0));\n"
     "    float diff = max(dot(n, lightDir), 0.0);\n"
@@ -849,6 +860,7 @@ static void *gl_render_thread(void *arg) {
             GLint u_time = glGetUniformLocation(prog, "u_time");
             GLint u_res = glGetUniformLocation(prog, "u_res");
             GLint u_tint = glGetUniformLocation(prog, "u_tint");
+            GLint u_sky = glGetUniformLocation(prog, "u_sky");
             GLint u_imp_pos = glGetUniformLocation(prog, "u_impact_pos");
             GLint u_imp_age = glGetUniformLocation(prog, "u_impact_time");
             float imp_x, imp_y, imp_z, imp_age;
@@ -875,6 +887,17 @@ static void *gl_render_thread(void *arg) {
             if (u_imp_pos >= 0) glUniform3f(u_imp_pos, imp_x, imp_y, imp_z);
             if (u_imp_age >= 0) glUniform1f(u_imp_age, imp_age);
 
+            if (u_sky >= 0) glUniform1f(u_sky, 1.0f);
+            {
+                float ident[16] = {2,0,0,0, 0,2,0,0, 0,0,0,0, -1,-1,0,1};
+                if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, ident);
+                glDisable(GL_DEPTH_TEST);
+                glBindVertexArray(vao);
+                glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+                glEnable(GL_DEPTH_TEST);
+                if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
+            }
+            if (u_sky >= 0) glUniform1f(u_sky, 0.0f);
             if (u_tint >= 0) glUniform3f(u_tint, 0.62f, 0.66f, 0.72f);
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
