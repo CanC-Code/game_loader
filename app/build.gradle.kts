@@ -29,19 +29,19 @@ android {
     signingConfigs {
         create("release") {
             // CI/local signing via environment; never commit a keystore.
-            val ks = System.getenv("GAMELOADER_KEYSTORE")
+            val ks = System.getenv("ANDROID_KEYSTORE_PATH")
             if (!ks.isNullOrBlank()) {
                 storeFile = file(ks)
-                storePassword = System.getenv("GAMELOADER_STORE_PASSWORD")
-                keyAlias = System.getenv("GAMELOADER_KEY_ALIAS") ?: "gameloader"
-                keyPassword = System.getenv("GAMELOADER_KEY_PASSWORD")
+                storePassword = System.getenv("ANDROID_KEY_STORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "gameloader"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
             }
         }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            if (!System.getenv("GAMELOADER_KEYSTORE").isNullOrBlank()) {
+            if (!System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
