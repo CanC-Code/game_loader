@@ -439,8 +439,18 @@ class MainActivity : AppCompatActivity() {
                                 nativeInspectGltf(target.absolutePath)
                             }
                         }
+                    } else if (obj.optString("action") == "settings") {
+                        // User settings persisted in prefs: fps_cap (0=uncapped), native_default.
+                        if (obj.has("fps_cap")) prefs.edit().putInt("fps_cap", obj.optInt("fps_cap", 0).coerceIn(0, 240)).apply()
+                        if (obj.has("native_default")) prefs.edit().putBoolean("native_default", obj.optBoolean("native_default", true)).apply()
+                        JSONObject().put("ok", true)
+                            .put("fps_cap", prefs.getInt("fps_cap", 0))
+                            .put("native_default", prefs.getBoolean("native_default", true))
+                            .put("recent", prefs.getString("recent_game", "") ?: "").toString()
                     } else if (obj.optString("action") == "gl_fps") {
-                        val fps = obj.optInt("fps", 60).coerceIn(0, 240)
+                        val cap = prefs.getInt("fps_cap", 0)
+                        var fps = obj.optInt("fps", 60).coerceIn(0, 240)
+                        if (cap > 0 && (fps == 0 || fps > cap)) fps = cap
                         nativeSetGlTargetFps(fps)
                         JSONObject().put("ok", true).put("fps", fps).toString()
                     } else if (obj.optString("action") == "gl_loop") {

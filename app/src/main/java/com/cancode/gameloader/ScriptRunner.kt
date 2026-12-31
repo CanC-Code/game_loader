@@ -90,6 +90,7 @@ internal fun MainActivity.runReplInput() {
 
 
 internal fun MainActivity.runEntry(entry: GameEntry) {
+    getSharedPreferences("game_loader_prefs", android.content.Context.MODE_PRIVATE).edit().putString("recent_game", entry.name).putLong("recent_at", System.currentTimeMillis()).apply()
     // Explicit dispatch: assets/binaries are not Python scripts.
     val runnableExts = setOf("py", "lua", "c", "html", "htm", "js")
     if (entry.ext !in runnableExts) {
