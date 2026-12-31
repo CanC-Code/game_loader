@@ -563,9 +563,15 @@ static const char *DEFAULT_FRAG_GLSL =
     "void main() {\n"
     "    vec3 n = normalize(v_norm);\n"
     "    vec3 lightDir = normalize(vec3(0.6, 0.8, 1.0));\n"
-    "    float diff = max(dot(n, lightDir), 0.15);\n"
-    "    vec3 base = mix(vec3(0.0, 0.83, 0.67), vec3(0.22, 0.74, 0.97), 0.5 + 0.5 * sin(u_time + v_pos.y * 2.0));\n"
-    "    fragColor = vec4(base * diff, 1.0);\n"
+    "    float diff = max(dot(n, lightDir), 0.0);\n"
+    "    float hemi = 0.5 + 0.5 * n.y;\n"
+    "    vec3 viewDir = normalize(vec3(0.0, 0.25, 1.0));\n"
+    "    vec3 hv = normalize(lightDir + viewDir);\n"
+    "    float spec = pow(max(dot(n, hv), 0.0), 42.0) * 0.55;\n"
+    "    float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35;\n"
+    "    vec3 base = vec3(0.62, 0.66, 0.72);\n"
+    "    vec3 col = base * (0.18 + 0.35 * hemi + 0.75 * diff) + spec + rim * vec3(0.45, 0.75, 1.0);\n"
+    "    fragColor = vec4(col, 1.0);\n"
     "}\n";
 
 static GLuint compile_shader(GLenum type, const char *src) {
