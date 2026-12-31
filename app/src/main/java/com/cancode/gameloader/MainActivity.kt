@@ -166,6 +166,7 @@ class MainActivity : AppCompatActivity() {
     internal var applyEditorLang: ((String, Boolean) -> Unit)? = null
     internal var editorLang: String = "py"
     private val editorUndoStack = ArrayDeque<String>()
+    @Volatile internal var editorDirty: Boolean = false
     private val editorRedoStack = ArrayDeque<String>()
     private var ignoreUndoPush = false
     private var isAutoIndenting = false
@@ -1021,6 +1022,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             override fun afterTextChanged(s: Editable?) {
+                editorDirty = true
                 updateEditorStats()
                 validateRunnable?.let { validateHandler.removeCallbacks(it) }
                 val codeSnapshot = s?.toString() ?: ""

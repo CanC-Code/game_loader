@@ -208,6 +208,7 @@ internal fun MainActivity.runEntry(entry: GameEntry) {
 
 
 internal fun MainActivity.saveEditorScript(runAfter: Boolean) {
+    editorDirty = false
     // Keep the editor filename inside the games folder: drop empty, "." and
     // ".." segments so absolute paths and traversal can't escape it.
     val segments = editFileName.text.toString().trim().replace("\\", "/")
