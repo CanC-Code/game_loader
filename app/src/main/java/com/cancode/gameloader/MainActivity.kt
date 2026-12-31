@@ -76,7 +76,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private external fun nativeRunC(code: String): String
+    private external fun nativeRunC(code: String, workDir: String): String
     private external fun nativeSetSurface(surface: android.view.Surface?)
     private external fun nativeBlitClear(argb: Int): Boolean
     private external fun nativeDrawBatch(clearArgb: Int, rects: IntArray): Boolean
@@ -94,17 +94,29 @@ class MainActivity : AppCompatActivity() {
         rotX: Float, rotY: Float, rotZ: Float,
         scale: Float, autoSpin: Boolean
     )
-    internal fun runC(code: String): String = nativeRunC(code)
+    internal fun runC(code: String, workDir: String = currentWebDir): String =
+        if (nativeLoaded) nativeRunC(code, workDir) else "C error: native library unavailable"
     external fun nativeCall(payload: String): String
     private external fun nativeTriggerPython(payload: String)
 
     @Suppress("unused")
     fun onNativeEvent(jsonPayload: String) {
         scheduler.submit("native_to_py", TaskScheduler.Priority.HIGH) {
-            val py = Python.getInstance().getModule("runner")
-            val reply = py.callAttr("handle_bridge", jsonPayload, currentWebDir).toString()
+            val reply = try {
+                val py = Python.getInstance().getModule("runner")
+                py.callAttr("handle_bridge", jsonPayload, currentWebDir).toString()
+            } catch (e: Throwable) {
+                JSONObject().put("ok", false).put("error", e.message ?: "native event error").toString()
+            }
+            val quoted = JSONObject.quote(reply)
             runOnUiThread {
                 outputView.text = "[C→PY] $reply"
+                if (::gameWebView.isInitialized) {
+                    gameWebView.evaluateJavascript(
+                        "if (window.onPyMessage) window.onPyMessage(JSON.parse($quoted));",
+                        null
+                    )
+                }
             }
         }
     }
@@ -154,6 +166,7 @@ class MainActivity : AppCompatActivity() {
     internal val executor = Executors.newSingleThreadExecutor()
     internal var currentTask: Future<*>? = null
     internal var currentWebDir: String = ""
+    @Volatile internal var glLoopDesired: Boolean = false
     internal val supportedExts = setOf("py", "html", "htm", "js", "lua", "c", "h", "glb", "gltf", "obj", "mtl", "bin", "png", "jpg", "jpeg", "webp", "wav", "ogg", "mp3", "json")
 
     private val prefs by lazy { getSharedPreferences("game_loader_prefs", MODE_PRIVATE) }
@@ -199,14 +212,27 @@ class MainActivity : AppCompatActivity() {
                             else -> TaskScheduler.Priority.NORMAL
                         }
                         scheduler.submit("script_tick", prio) {
-                            val py = Python.getInstance().getModule("runner")
-                            py.callAttr("handle_bridge", sub, currentWebDir)
+                            val result = try {
+                                val py = Python.getInstance().getModule("runner")
+                                py.callAttr("handle_bridge", sub, currentWebDir).toString()
+                            } catch (e: Throwable) {
+                                JSONObject().put("ok", false)
+                                    .put("error", e.message ?: "scheduled task error").toString()
+                            }
+                            val quotedResult = JSONObject.quote(result)
+                            runOnUiThread {
+                                gameWebView.evaluateJavascript(
+                                    "if (window.onPyMessage) window.onPyMessage({event:'scheduled_result',result:JSON.parse($quotedResult)});",
+                                    null
+                                )
+                            }
                         }
                         JSONObject().put("ok", true).put("scheduled", true).toString()
                     } else if (obj.optString("action") == "c") {
                         val code = obj.optString("code", "")
-                        val out = nativeRunC(code)
-                        JSONObject().put("ok", true).put("runtime", "c").put("output", out).toString()
+                        val out = runC(code)
+                        JSONObject().put("ok", !out.startsWith("Error:") && !out.startsWith("C error"))
+                            .put("runtime", "c").put("output", out).toString()
                     } else if (obj.optString("action") == "native_surface") {
                         val visible = obj.optBoolean("visible", true)
                         val transparentWeb = obj.optBoolean("transparent_web", visible)
@@ -366,11 +392,12 @@ class MainActivity : AppCompatActivity() {
                         JSONObject().put("ok", true).put("fps", fps).toString()
                     } else if (obj.optString("action") == "gl_loop") {
                         val enabled = obj.optBoolean("enabled", true)
+                        glLoopDesired = enabled
                         if (enabled) {
-                            val ok = nativeStartGlLoop()
+                            val ok = nativeLoaded && nativeStartGlLoop()
                             JSONObject().put("ok", ok).put("runtime", "gles3").put("running", ok).toString()
                         } else {
-                            nativeStopGlLoop()
+                            stopNativeGlLoopSafely()
                             JSONObject().put("ok", true).put("runtime", "gles3").put("running", false).toString()
                         }
                     } else if (obj.optString("action") == "native_size") {
@@ -395,7 +422,8 @@ class MainActivity : AppCompatActivity() {
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
                         val out = evalLua(code)
-                        JSONObject().put("ok", true).put("runtime", "lua").put("output", out).toString()
+                        JSONObject().put("ok", !out.startsWith("Lua error"))
+                            .put("runtime", "lua").put("output", out).toString()
                     } else if (obj.optString("action") == "scene") {
                         val sceneName = obj.optString("name", "")
                         val scenesJson = sharedKv["cartridge_scenes"]
@@ -414,7 +442,7 @@ class MainActivity : AppCompatActivity() {
                                     JSONObject().put("ok", false).put("error", "scene file missing or outside cartridge").toString()
                                 } else {
                                     runOnUiThread {
-                                        gameWebView.loadUrl("file://${target.absolutePath}")
+                                        gameWebView.loadUrl(android.net.Uri.fromFile(target).toString())
                                     }
                                     JSONObject().put("ok", true).put("scene", sceneName).put("file", rel).toString()
                                 }
@@ -524,6 +552,11 @@ class MainActivity : AppCompatActivity() {
             holder.addCallback(object : android.view.SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: android.view.SurfaceHolder) {
                     setNativeSurfaceSafely(holder.surface)
+                    // Surface recreation (background/visibility) stopped the
+                    // loop; restart it if the game still wants it running.
+                    if (glLoopDesired && nativeLoaded) {
+                        try { nativeStartGlLoop() } catch (_: Throwable) {}
+                    }
                 }
                 override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
                     setNativeSurfaceSafely(holder.surface)
@@ -539,8 +572,22 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
+            // Cartridges load sibling assets (level.json, sprites) via XHR.
+            @Suppress("DEPRECATION")
+            settings.allowFileAccessFromFileURLs = true
+            settings.mediaPlaybackRequiresUserGesture = false
             addJavascriptInterface(PyBridge(), "GameBridge")
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                // GameBridge exposes Python/Lua/C execution: never hand it to
+                // a remote origin. Local cartridge pages only.
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): Boolean {
+                    val scheme = request?.url?.scheme?.lowercase()
+                    return scheme != "file" && scheme != "about" && scheme != "data"
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
                     webView: WebView?,
@@ -611,6 +658,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.btnStopRun).setOnClickListener {
             currentTask?.cancel(true)
             scheduler.clearAll()
+            glLoopDesired = false
+            stopNativeGlLoopSafely()
             outputView.text = "${outputView.text}\n[Stopped & Queue Cleared]"
         }
         val btnReplLang = findViewById<MaterialButton>(R.id.btnReplLang)
@@ -622,9 +671,23 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnConsoleSend).setOnClickListener {
             runReplInput()
         }
+        consoleInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
+                runReplInput(); true
+            } else false
+        }
         findViewById<MaterialButton>(R.id.btnCloseWeb).setOnClickListener {
             gameWebView.loadUrl("about:blank")
             webContainer.visibility = View.GONE
+            // Reset per-game state so it doesn't leak into the next cartridge.
+            glLoopDesired = false
+            stopNativeGlLoopSafely()
+            nativeSurface.visibility = View.GONE
+            gameWebView.setBackgroundColor(android.graphics.Color.parseColor("#0f1117"))
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            currentWebDir = ""
+            sharedKv.remove("cartridge_scenes")
+            sharedKv.remove("cartridge_preflight")
         }
         findViewById<MaterialButton>(R.id.btnReloadWeb).setOnClickListener {
             gameWebView.reload()
@@ -636,31 +699,34 @@ class MainActivity : AppCompatActivity() {
                 if (gamepadOverlay.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
 
+        // key / code / keyCode triples matching real keyboards, dispatched
+        // on the focused element (bubbling) so document/canvas listeners —
+        // the common pattern — actually receive gamepad input.
         val padMap = listOf(
-            R.id.padUp to "ArrowUp",
-            R.id.padDown to "ArrowDown",
-            R.id.padLeft to "ArrowLeft",
-            R.id.padRight to "ArrowRight",
-            R.id.padA to "KeyZ",
-            R.id.padB to "KeyX"
+            Triple(R.id.padUp, "ArrowUp", 38),
+            Triple(R.id.padDown, "ArrowDown", 40),
+            Triple(R.id.padLeft, "ArrowLeft", 37),
+            Triple(R.id.padRight, "ArrowRight", 39),
+            Triple(R.id.padA, "z", 90),
+            Triple(R.id.padB, "x", 88)
         )
-        padMap.forEach { (id, key) ->
+        padMap.forEach { (id, key, keyCode) ->
+            val code = if (key.length == 1) "Key" + key.uppercase() else key
             findViewById<MaterialButton>(id).setOnTouchListener { v, event ->
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        v.isPressed = true
-                        gameWebView.evaluateJavascript(
-                            "window.dispatchEvent(new KeyboardEvent('keydown',{key:'$key',code:'$key'}));",
-                            null
-                        )
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.isPressed = false
-                        gameWebView.evaluateJavascript(
-                            "window.dispatchEvent(new KeyboardEvent('keyup',{key:'$key',code:'$key'}));",
-                            null
-                        )
-                    }
+                val type = when (event.action) {
+                    MotionEvent.ACTION_DOWN -> "keydown"
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> "keyup"
+                    else -> null
+                }
+                if (type != null) {
+                    v.isPressed = type == "keydown"
+                    gameWebView.evaluateJavascript(
+                        "(function(){var e=new KeyboardEvent('$type',{key:'$key',code:'$code',bubbles:true,cancelable:true});" +
+                            "Object.defineProperty(e,'keyCode',{get:function(){return $keyCode}});" +
+                            "Object.defineProperty(e,'which',{get:function(){return $keyCode}});" +
+                            "(document.activeElement||document.body||window).dispatchEvent(e);})();",
+                        null
+                    )
                 }
                 true
             }
@@ -670,7 +736,8 @@ class MainActivity : AppCompatActivity() {
             "ALL" to findViewById<MaterialButton>(R.id.filterAll),
             "PY" to findViewById<MaterialButton>(R.id.filterPy),
             "WEB" to findViewById<MaterialButton>(R.id.filterWeb),
-            "LUA" to findViewById<MaterialButton>(R.id.filterLua)
+            "LUA" to findViewById<MaterialButton>(R.id.filterLua),
+            "C" to findViewById<MaterialButton>(R.id.filterC)
         )
         filterBtns.forEach { (key, btn) ->
             btn.setOnClickListener {
@@ -695,7 +762,8 @@ class MainActivity : AppCompatActivity() {
                 "Python CLI Script (.py)",
                 "HTML5 Canvas Game (.html)",
                 "Hybrid Python ↔ JS App (.html)",
-                "Lua Script (.lua)"
+                "Lua Script (.lua)",
+                "C Program (.c)"
             )
             AlertDialog.Builder(this)
                 .setTitle("Create New Game / App")
@@ -708,18 +776,27 @@ class MainActivity : AppCompatActivity() {
                         1 -> {
                             editFileName.setText("my_script.py")
                             editCodeArea.setText("print(\"Hello from my new Python app!\")\n")
+                            applyEditorLang?.invoke("py", false)
                         }
                         2 -> {
                             editFileName.setText("my_canvas_game.html")
                             editCodeArea.setText("<!DOCTYPE html>\n<html><body style='margin:0;background:#0f1117;color:#00d4aa;font-family:monospace'>\n<canvas id='c'></canvas>\n<script>\nconst c=document.getElementById('c'),x=c.getContext('2d');\nc.width=innerWidth;c.height=innerHeight;\nx.fillStyle='#7c5cff';x.fillRect(40,40,120,120);\n</script></body></html>")
+                            applyEditorLang?.invoke("html", false)
                         }
                         3 -> {
                             editFileName.setText("my_hybrid_app.html")
                             editCodeArea.setText("<!DOCTYPE html>\n<html><body style='background:#0f1117;color:#fff;font-family:monospace;padding:20px'>\n<button onclick=\"GameBridge.send(JSON.stringify({action:'ping'}))\">Ping Python</button>\n<pre id='out'></pre>\n<script>window.onPyMessage=r=>document.getElementById('out').textContent=JSON.stringify(r,null,2);</script>\n</body></html>")
+                            applyEditorLang?.invoke("html", false)
                         }
                         4 -> {
                             editFileName.setText("my_script.lua")
                             editCodeArea.setText("print(\"Hello from Lua!\")\n")
+                            applyEditorLang?.invoke("lua", false)
+                        }
+                        5 -> {
+                            editFileName.setText("my_program.c")
+                            editCodeArea.setText("#include <stdio.h>\n\nint main() {\n    printf(\"Hello from C!\\n\");\n    return 0;\n}\n")
+                            applyEditorLang?.invoke("c", false)
                         }
                     }
                     editFileName.requestFocus()
@@ -733,7 +810,8 @@ class MainActivity : AppCompatActivity() {
             "py" to findViewById<MaterialButton>(R.id.langPy),
             "html" to findViewById<MaterialButton>(R.id.langHtml),
             "js" to findViewById<MaterialButton>(R.id.langJs),
-            "lua" to findViewById<MaterialButton>(R.id.langLua)
+            "lua" to findViewById<MaterialButton>(R.id.langLua),
+            "c" to findViewById<MaterialButton>(R.id.langC)
         )
 
         fun rebuildSymbolBar(lang: String) {
@@ -758,6 +836,10 @@ class MainActivity : AppCompatActivity() {
                     "Tab" to "  ", "local" to "local ", "fn" to "function()\n  \nend",
                     "then" to "then", "end" to "end", "print" to "print()",
                     ".." to " .. ", "{" to "{", "}" to "}", "\"" to "\"", "=" to "="
+                )
+                "c" -> listOf(
+                    "Tab" to "    ", "#include" to "#include <stdio.h>\n", "main" to "int main() {\n  \n  return 0;\n}",
+                    "printf" to "printf(\"\\n\");", "{" to "{", "}" to "}", ";" to ";", "(" to "(", ")" to ")"
                 )
                 else -> listOf("Tab" to "    ", "(" to "(", ")" to ")", "=" to "=")
             }
@@ -814,6 +896,7 @@ class MainActivity : AppCompatActivity() {
                 "html" -> "<!-- HTML5 / Canvas / Hybrid App -->"
                 "js" -> "// JavaScript code..."
                 "lua" -> "-- Lua 5.2 script..."
+                "c" -> "// C (PicoC) program..."
                 else -> "// Code..."
             }
             rebuildSymbolBar(lang)
@@ -1100,7 +1183,7 @@ class MainActivity : AppCompatActivity() {
                     editFileName.setText(file.name)
                     editCodeArea.setText(file.readText())
                     val ext = file.extension.lowercase()
-                    if (ext in setOf("py", "html", "js", "lua")) {
+                    if (ext in setOf("py", "html", "js", "lua", "c")) {
                         applyEditorLang?.invoke(ext, false) ?: run { editorLang = ext }
                     }
                 }
@@ -1147,7 +1230,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun openTerminalWorkspace(dir: java.io.File, seedPath: java.io.File? = null) {
+    internal fun openTerminalWorkspace(dir: java.io.File, seedPath: java.io.File? = null, seedCommand: String? = null) {
         terminalDialog?.dismiss()
         val tv = TerminalView(
             this,
@@ -1225,6 +1308,9 @@ class MainActivity : AppCompatActivity() {
         dlg.setOnDismissListener { tv.session.killActive() }
         terminalDialog = dlg
         dlg.show()
+        if (!seedCommand.isNullOrBlank()) {
+            tv.post { tv.runCommand(seedCommand) }
+        }
     }
 
     private fun openImageFileSafely(file: java.io.File): Boolean {

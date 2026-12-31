@@ -1,5 +1,6 @@
 package com.cancode.gameloader
 
+import androidx.documentfile.provider.DocumentFile
 import java.io.File
 
 internal fun MainActivity.installStarterTemplates() {
@@ -93,8 +94,7 @@ internal fun MainActivity.installStarterTemplates() {
         </html>
     """.trimIndent()
 
-    File(internalGamesDir, "hello_python.py").writeText(pyHello)
-    File(internalGamesDir, "multilayer_canvas.html").writeText(multiLayerHtml)
+
     val luaHello = """
         print("Hello from Lua 5.2 (LuaJ)!")
         for i = 1, 5 do
@@ -102,11 +102,59 @@ internal fun MainActivity.installStarterTemplates() {
         end
     """.trimIndent()
 
-    File(internalGamesDir, "hybrid_bridge.html").writeText(hybridHtml)
-    File(internalGamesDir, "hello_lua.lua").writeText(luaHello)
+    // Install into the ACTIVE folder (SAF if set, else internal) and never
+    // overwrite a template the user has since edited.
+    val templates = listOf(
+        "hello_python.py" to pyHello,
+        "multilayer_canvas.html" to multiLayerHtml,
+        "hybrid_bridge.html" to hybridHtml,
+        "hello_lua.lua" to luaHello
+    )
+    val added = mutableListOf<String>()
+    val skipped = mutableListOf<String>()
+    val folderUri = getSavedFolderUri()
+    val tree = folderUri?.let { DocumentFile.fromTreeUri(this, it) }
+    for ((name, content) in templates) {
+        try {
+            if (tree != null) {
+                if (tree.findFile(name) != null) {
+                    skipped.add(name)
+                } else {
+                    val mime = if (name.endsWith(".html")) "text/html" else "text/plain"
+                    val doc = tree.createFile(mime, name)
+                    val out = doc?.let { contentResolver.openOutputStream(it.uri, "wt") }
+                    if (out != null) {
+                        out.use { it.write(content.toByteArray()) }
+                        added.add(name)
+                    } else {
+                        skipped.add(name)
+                    }
+                }
+            } else {
+                val dest = File(internalGamesDir, name)
+                if (dest.exists()) {
+                    skipped.add(name)
+                } else {
+                    dest.writeText(content)
+                    added.add(name)
+                }
+            }
+        } catch (_: Throwable) {
+            skipped.add(name)
+        }
+    }
 
     setMode(editMode = false)
-    outputView.text = "Added 4 starter templates:\n• hello_python.py\n• multilayer_canvas.html\n• hybrid_bridge.html\n• hello_lua.lua"
+    outputView.text = buildString {
+        if (added.isNotEmpty()) {
+            append("Added starter templates:\n")
+            added.forEach { append("• $it\n") }
+        }
+        if (skipped.isNotEmpty()) {
+            append("Kept existing (not overwritten): ${skipped.joinToString(", ")}")
+        }
+    }.trim()
     refreshList()
+    refreshEditorFileTabs()
 }
 

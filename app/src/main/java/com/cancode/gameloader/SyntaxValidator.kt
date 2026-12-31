@@ -37,6 +37,7 @@ object SyntaxValidator {
                 }
             }
             "js" -> validateBrackets(code, "JS")
+            "c" -> validateBrackets(code, "C")
             "html" -> validateHtmlAndBrackets(code)
             else -> Triple(true, 1, "OK")
         }
@@ -57,6 +58,16 @@ object SyntaxValidator {
             }
             if (ch == '/' && i + 1 < code.length && code[i + 1] == '/') {
                 while (i < code.length && code[i] != '\n') i++
+                continue
+            }
+            if (ch == '/' && i + 1 < code.length && code[i + 1] == '*') {
+                // Block comment: apostrophes/brackets inside aren't code.
+                i += 2
+                while (i + 1 < code.length && !(code[i] == '*' && code[i + 1] == '/')) {
+                    if (code[i] == '\n') line++
+                    i++
+                }
+                i = minOf(i + 2, code.length)
                 continue
             }
             if (ch == '"' || ch == '\'' || ch == '`') {
@@ -112,6 +123,7 @@ object SyntaxValidator {
         val kwRegex = when (lang) {
             "py" -> Regex("\\b(def|class|if|elif|else|for|while|return|import|from|try|except|with|as|True|False|None)\\b")
             "lua" -> Regex("\\b(local|function|if|then|elseif|else|for|while|do|end|return|true|false|nil)\\b")
+            "c" -> Regex("\\b(int|char|float|double|void|if|else|for|while|return|struct|sizeof|static|const)\\b")
             else -> Regex("\\b(let|const|var|function|if|else|for|while|return|true|false|null|new)\\b")
         }
         val kwColor = android.graphics.Color.parseColor("#c792ea")

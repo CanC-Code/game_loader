@@ -206,6 +206,19 @@
                         android:minWidth="0dp"
                         android:text="LUA"
                         android:textSize="11sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/filterC"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="4dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:text="C"
+                        android:textSize="11sp" />
                 </LinearLayout>
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -445,6 +458,19 @@
                         android:insetBottom="0dp"
                         android:minWidth="0dp"
                         android:text="LUA"
+                        android:textSize="11sp" />
+                
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/langC"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="4dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:text="C"
                         android:textSize="11sp" />
                 </LinearLayout>
 

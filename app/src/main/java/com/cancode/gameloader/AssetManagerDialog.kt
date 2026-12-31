@@ -9,12 +9,15 @@ import java.io.File
 import android.media.MediaPlayer
 
 internal fun MainActivity.importAssetFile(uri: Uri) {
-    val fileName = resolveFileName(uri) ?: "asset_${System.currentTimeMillis()}"
+    val fileName = File(resolveFileName(uri) ?: "asset_${System.currentTimeMillis()}").name
+        .ifBlank { "asset_${System.currentTimeMillis()}" }
     val assetsDir = File(internalGamesDir, "assets").apply { mkdirs() }
     val destFile = File(assetsDir, fileName)
     try {
-        contentResolver.openInputStream(uri)?.use { input ->
-            destFile.outputStream().use { out -> input.copyTo(out) }
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Could not open asset stream")
+        input.use { stream ->
+            destFile.outputStream().use { out -> stream.copyTo(out) }
         }
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val snippet = when (ext) {
@@ -24,7 +27,7 @@ internal fun MainActivity.importAssetFile(uri: Uri) {
             else -> "assets/$fileName"
         }
         outputView.text = "Imported asset: assets/$fileName\nSnippet: $snippet"
-        if (editCodeArea.visibility == View.VISIBLE && editCodeArea.hasFocus()) {
+        if (editContainer.visibility == View.VISIBLE) {
             val pos = editCodeArea.selectionStart.coerceAtLeast(0)
             editCodeArea.text.insert(pos, snippet)
         }
@@ -94,7 +97,7 @@ internal fun MainActivity.showAssetsDialog() {
                         else -> "assets/${f.name}"
                     }
                     outputView.text = "Snippet: $snippet"
-                    if (editCodeArea.visibility == View.VISIBLE) {
+                    if (editContainer.visibility == View.VISIBLE) {
                         val pos = editCodeArea.selectionStart.coerceAtLeast(0)
                         editCodeArea.text.insert(pos, snippet)
                     }
@@ -103,7 +106,11 @@ internal fun MainActivity.showAssetsDialog() {
                     f.delete()
                     outputView.text = "Deleted asset: ${f.name}"
                 }
-                .setNeutralButton("Close", null)
+                .apply {
+                    if (f.extension.lowercase() !in setOf("mp3", "wav", "ogg")) {
+                        setNeutralButton("Close", null)
+                    }
+                }
                 .show()
         }
         .setNegativeButton("Close", null)

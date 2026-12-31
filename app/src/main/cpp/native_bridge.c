@@ -204,23 +204,56 @@ Java_com_cancode_gameloader_MainActivity_nativeCall(
     jobject thiz,
     jstring jpayload
 ) {
-    const char *payload = (*env)->GetStringUTFChars(env, jpayload, 0);
-    g_native_ticks++;
+    (void)thiz;
+    const char *payload = jpayload ? (*env)->GetStringUTFChars(env, jpayload, 0) : NULL;
+    const char *src = payload ? payload : "";
 
-    char out[512];
-    snprintf(
-        out,
-        sizeof(out),
-        "{\"ok\":true,\"runtime\":\"c\",\"ticks\":%ld,\"echo\":\"%s\"}",
-        g_native_ticks,
-        payload ? payload : ""
-    );
+    static pthread_mutex_t ticks_mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&ticks_mutex);
+    long ticks = ++g_native_ticks;
+    pthread_mutex_unlock(&ticks_mutex);
 
-    if (payload) {
-        (*env)->ReleaseStringUTFChars(env, jpayload, payload);
+    /* JSON-escape the echo so the reply is always parseable JSON. */
+    size_t cap = strlen(src) * 6 + 128;
+    char *out = (char *)malloc(cap);
+    if (!out) {
+        if (payload) (*env)->ReleaseStringUTFChars(env, jpayload, payload);
+        return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"out of memory\"}");
     }
+    int n = snprintf(out, cap, "{\"ok\":true,\"runtime\":\"c\",\"ticks\":%ld,\"echo\":\"", ticks);
+    size_t pos = n > 0 ? (size_t)n : 0;
+    for (const unsigned char *s = (const unsigned char *)src; *s; s++) {
+        const char *esc = NULL;
+        char ubuf[8];
+        switch (*s) {
+            case '"': esc = "\\\""; break;
+            case '\\': esc = "\\\\"; break;
+            case '\n': esc = "\\n"; break;
+            case '\r': esc = "\\r"; break;
+            case '\t': esc = "\\t"; break;
+            case '\b': esc = "\\b"; break;
+            case '\f': esc = "\\f"; break;
+            default:
+                if (*s < 0x20) {
+                    snprintf(ubuf, sizeof(ubuf), "\\u%04x", *s);
+                    esc = ubuf;
+                }
+                break;
+        }
+        if (esc) {
+            size_t elen = strlen(esc);
+            memcpy(out + pos, esc, elen);
+            pos += elen;
+        } else {
+            out[pos++] = (char)*s;
+        }
+    }
+    memcpy(out + pos, "\"}", 3); /* includes NUL */
 
-    return (*env)->NewStringUTF(env, out);
+    if (payload) (*env)->ReleaseStringUTFChars(env, jpayload, payload);
+    jstring res = (*env)->NewStringUTF(env, out);
+    free(out);
+    return res;
 }
 
 JNIEXPORT void JNICALL
@@ -230,9 +263,68 @@ Java_com_cancode_gameloader_MainActivity_nativeTriggerPython(
     jstring jpayload
 ) {
     jclass cls = (*env)->GetObjectClass(env, thiz);
-    jmethodID mid = (*env)->GetMethodID(env, cls, "onNativeEvent", "(Ljava/lang/String;)V");
-    if (mid != NULL) {
-        (*env)->CallVoidMethod(env, thiz, mid, jpayload);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetMethodID(env, cls, "onNativeEvent", "(Ljava/lang/String;)V");
+        if (mid != NULL) {
+            (*env)->CallVoidMethod(env, thiz, mid, jpayload);
+        }
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+}
+
+/* Drain thread for PicoC output: reading only after PicoC returns deadlocks
+   once a script prints more than the pipe capacity (~64 KB). */
+typedef struct {
+    int fd;
+    char *buf;
+    size_t len;
+    size_t cap;
+    int truncated;
+} PipeDrain;
+
+static void *pipe_drain_thread(void *arg) {
+    PipeDrain *d = (PipeDrain *)arg;
+    const size_t max_keep = 1024 * 1024;
+    char chunk[4096];
+    ssize_t n;
+    while ((n = read(d->fd, chunk, sizeof(chunk))) > 0) {
+        if (d->len >= max_keep) { d->truncated = 1; continue; }
+        size_t want = (size_t)n;
+        if (d->len + want > max_keep) { want = max_keep - d->len; d->truncated = 1; }
+        if (d->len + want + 1 > d->cap) {
+            size_t ncap = d->cap ? d->cap : 4096;
+            while (d->len + want + 1 > ncap) ncap *= 2;
+            char *tmp = (char *)realloc(d->buf, ncap);
+            if (!tmp) { d->truncated = 1; continue; }
+            d->buf = tmp;
+            d->cap = ncap;
+        }
+        memcpy(d->buf + d->len, chunk, want);
+        d->len += want;
+    }
+    return NULL;
+}
+
+/* NewStringUTF requires valid modified UTF-8; replace invalid bytes. */
+static void sanitize_utf8(char *s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == 0) { s[i] = '?'; i++; continue; }
+        if (c < 0x80) { i++; continue; }
+        int cont = (c >= 0xC2 && c <= 0xDF) ? 1
+                 : (c >= 0xE0 && c <= 0xEF) ? 2
+                 : (c >= 0xF0 && c <= 0xF4) ? 3 : -1;
+        int ok = cont > 0 && i + (size_t)cont < len;
+        if (ok) {
+            for (int k = 1; k <= cont; k++) {
+                unsigned char cc = (unsigned char)s[i + k];
+                if (cc < 0x80 || cc > 0xBF) { ok = 0; break; }
+            }
+        }
+        if (ok) { i += (size_t)cont + 1; }
+        else { s[i] = '?'; i++; }
     }
 }
 
@@ -240,8 +332,10 @@ JNIEXPORT jstring JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeRunC(
     JNIEnv *env,
     jobject thiz,
-    jstring jcode
+    jstring jcode,
+    jstring jworkdir
 ) {
+    (void)thiz;
     if (!jcode) {
         return (*env)->NewStringUTF(env, "Error: null C source");
     }
@@ -258,14 +352,34 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     memcpy(code, jni_code, code_len + 1);
     (*env)->ReleaseStringUTFChars(env, jcode, jni_code);
 
+    char *workdir = NULL;
+    if (jworkdir) {
+        const char *wd = (*env)->GetStringUTFChars(env, jworkdir, 0);
+        if (wd) {
+            workdir = strdup(wd);
+            (*env)->ReleaseStringUTFChars(env, jworkdir, wd);
+        }
+    }
+
     pthread_mutex_lock(&g_picoc_mutex);
-    // Redirect stdout & stderr into a pipe so printf() / PicoC errors return to CONSOLE
+    /* Run with the cartridge/script directory as cwd so fopen("data.txt")
+       and #include "helper.h" resolve next to the script, like Python. */
+    char saved_cwd[4096];
+    int have_cwd = getcwd(saved_cwd, sizeof(saved_cwd)) != NULL;
+    if (workdir && workdir[0]) { if (chdir(workdir) != 0) { /* keep cwd */ } }
+
     int pipefd[2];
     if (pipe(pipefd) != 0) {
+        if (have_cwd) { if (chdir(saved_cwd) != 0) { } }
         pthread_mutex_unlock(&g_picoc_mutex);
         free(code);
+        free(workdir);
         return (*env)->NewStringUTF(env, "Error: failed to create output pipe");
     }
+
+    PipeDrain drain = { pipefd[0], NULL, 0, 0, 0 };
+    pthread_t drain_thread;
+    int drain_started = pthread_create(&drain_thread, NULL, pipe_drain_thread, &drain) == 0;
 
     fflush(stdout);
     fflush(stderr);
@@ -275,7 +389,7 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     if (saved_err >= 0) dup2(pipefd[1], STDERR_FILENO);
     close(pipefd[1]);
 
-    // Initialize PicoC with 256 KB stack/heap (supports structs, pointers, recursion, stdlib)
+    /* Initialize PicoC with 256 KB stack/heap */
     Picoc pc;
     PicocInitialise(&pc, 256 * 1024);
     PicocIncludeAllSystemHeaders(&pc);
@@ -292,33 +406,40 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     if (saved_out >= 0) { dup2(saved_out, STDOUT_FILENO); close(saved_out); }
     if (saved_err >= 0) { dup2(saved_err, STDERR_FILENO); close(saved_err); }
 
-    // Read captured output
-    size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (buf) {
-        ssize_t n;
-        while ((n = read(pipefd[0], buf + len, cap - len - 1)) > 0) {
-            len += (size_t)n;
-            if (cap - len < 512) {
-                cap *= 2;
-                char *tmp = (char *)realloc(buf, cap);
-                if (!tmp) break;
-                buf = tmp;
-            }
-        }
-        buf[len] = '\0';
+    if (drain_started) {
+        pthread_join(drain_thread, NULL);
+    } else {
+        /* Fallback (thread creation failed): output is already in the pipe. */
+        pipe_drain_thread(&drain);
     }
     close(pipefd[0]);
+    if (have_cwd) { if (chdir(saved_cwd) != 0) { } }
     pthread_mutex_unlock(&g_picoc_mutex);
     free(code);
+    free(workdir);
 
-    jstring res = (*env)->NewStringUTF(env, (buf && len > 0) ? buf : "(C exited with no output)");
-    if (buf) free(buf);
+    const char *note = drain.truncated ? "\n[output truncated at 1 MB]" : "";
+    size_t out_len = drain.len + strlen(note);
+    char *out = (char *)malloc(out_len + 1);
+    jstring res;
+    if (out) {
+        if (drain.len) memcpy(out, drain.buf, drain.len);
+        memcpy(out + drain.len, note, strlen(note) + 1);
+        sanitize_utf8(out, out_len);
+        res = (*env)->NewStringUTF(env, out_len ? out : "(C exited with no output)");
+        free(out);
+    } else {
+        res = (*env)->NewStringUTF(env, "(C exited; output lost: out of memory)");
+    }
+    free(drain.buf);
     return res;
 }
 
 static int g_gl_thread_active = 0;
 static pthread_t g_gl_thread;
+/* Serializes GL start/stop so concurrent callers (UI thread surface
+   callbacks vs scheduler-thread gl_loop) can't double-join or race. */
+static pthread_mutex_t g_gl_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static pthread_mutex_t g_gl_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static float g_gl_cam[3] = { 0.0f, 0.0f, 4.0f };
@@ -632,6 +753,12 @@ static void *gl_render_thread(void *arg) {
 
     GLsizei active_idx_count = 36;
     GLuint prog = link_program(DEFAULT_VERT_GLSL, DEFAULT_FRAG_GLSL);
+    /* Fresh GL context: re-upload retained mesh/shader instead of silently
+       reverting to the cube/default shader after surface recreation. */
+    pthread_mutex_lock(&g_gl_state_mutex);
+    if (g_gl_mesh_verts && g_gl_mesh_idx) g_gl_mesh_dirty = 1;
+    if (g_gl_vert_src || g_gl_frag_src) g_gl_shader_dirty = 1;
+    pthread_mutex_unlock(&g_gl_state_mutex);
     glEnable(GL_DEPTH_TEST);
 
     float t = 0.0f;
@@ -754,7 +881,12 @@ static void *gl_render_thread(void *arg) {
             glBindVertexArray(0);
         }
 
-        eglSwapBuffers(display, surface);
+        if (!eglSwapBuffers(display, surface)) {
+            /* Surface lost (backgrounded/destroyed): stop instead of
+               spinning forever while reporting "running". */
+            g_gl_running = 0;
+            break;
+        }
         t += dt;
         int target_fps = g_gl_target_fps;
         if (target_fps > 0) {
@@ -787,35 +919,47 @@ static void *gl_render_thread(void *arg) {
 JNIEXPORT jboolean JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeStartGlLoop(JNIEnv *env, jobject thiz) {
     (void)env; (void)thiz;
-    pthread_mutex_lock(&g_win_mutex);
-    if (g_gl_running) {
-        pthread_mutex_unlock(&g_win_mutex);
+    pthread_mutex_lock(&g_gl_lifecycle_mutex);
+    if (g_gl_running && g_gl_thread_active) {
+        pthread_mutex_unlock(&g_gl_lifecycle_mutex);
         return JNI_TRUE;
     }
-    if (g_native_window == NULL) {
-        pthread_mutex_unlock(&g_win_mutex);
+    if (g_gl_thread_active) {
+        /* Previous render thread exited on its own (EGL/surface failure):
+           join it before starting another so handles never leak/overwrite. */
+        pthread_join(g_gl_thread, NULL);
+        g_gl_thread_active = 0;
+    }
+    pthread_mutex_lock(&g_win_mutex);
+    int have_window = g_native_window != NULL;
+    pthread_mutex_unlock(&g_win_mutex);
+    if (!have_window) {
+        pthread_mutex_unlock(&g_gl_lifecycle_mutex);
         return JNI_FALSE;
     }
     g_gl_running = 1;
     if (pthread_create(&g_gl_thread, NULL, gl_render_thread, NULL) == 0) {
         g_gl_thread_active = 1;
-        pthread_mutex_unlock(&g_win_mutex);
+        pthread_mutex_unlock(&g_gl_lifecycle_mutex);
         return JNI_TRUE;
     }
     g_gl_running = 0;
-    pthread_mutex_unlock(&g_win_mutex);
+    pthread_mutex_unlock(&g_gl_lifecycle_mutex);
     return JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeStopGlLoop(JNIEnv *env, jobject thiz) {
     (void)env; (void)thiz;
-    if (!g_gl_running && !g_gl_thread_active) return;
+    /* Held across join: the render thread never takes this mutex, and
+       start/stop callers serialize instead of double-joining. */
+    pthread_mutex_lock(&g_gl_lifecycle_mutex);
     g_gl_running = 0;
     if (g_gl_thread_active) {
         pthread_join(g_gl_thread, NULL);
         g_gl_thread_active = 0;
     }
+    pthread_mutex_unlock(&g_gl_lifecycle_mutex);
 }
 
 JNIEXPORT jstring JNICALL

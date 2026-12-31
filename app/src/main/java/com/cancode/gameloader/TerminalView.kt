@@ -134,6 +134,12 @@ class TerminalView(
         }
     }
 
+    /** Run a command as if typed (used when REPL shell input routes here). */
+    fun runCommand(cmd: String) {
+        inputEdit.setText(cmd)
+        runInput()
+    }
+
     private fun runInput() {
         val cmd = inputEdit.text.toString()
         inputEdit.setText("")
@@ -155,6 +161,10 @@ class TerminalView(
             append("${session.cwd.name} $ $cmd\n")
             if (!target.exists()) {
                 append("open: not found: ${target.path}\n")
+            } else if (target.isDirectory) {
+                session.setDirectory(target)
+                promptLabel.text = "${session.cwd.name} $ "
+                append("[cd ${target.path}]\n")
             } else if (onOpenFile != null) {
                 onOpenFile.invoke(target)
             } else {
@@ -180,6 +190,12 @@ class TerminalView(
 
     fun append(text: String) {
         outputText.append(text)
+        // Cap scrollback so `yes`/large `cat` can't jank or OOM the dialog.
+        val maxChars = 120_000
+        val len = outputText.text.length
+        if (len > maxChars) {
+            outputText.text = outputText.text.subSequence(len - maxChars, len)
+        }
         scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 }

@@ -46,8 +46,8 @@ class TerminalSession(
             onDone(0)
             return
         }
-        if (cmd.startsWith("cd")) {
-            val arg = cmd.removePrefix("cd").trim()
+        if (cmd == "cd" || cmd.startsWith("cd ") || cmd.startsWith("cd\t")) {
+            val arg = cmd.removePrefix("cd").trim().trim('"', '\'')
             val target = when {
                 arg.isEmpty() || arg == "~" -> File(context.filesDir, "games").apply { mkdirs() }
                 arg.startsWith("/") -> File(arg)
@@ -119,8 +119,11 @@ class TerminalSession(
                                 val argv = parts.toMutableList()
                                 argv[0] = scriptPath.absolutePath
                                 sysMod["argv"] = py.builtins.callAttr("list", argv.toTypedArray())
-                                val code = scriptPath.readText(Charsets.UTF_8)
-                                builtins.callAttr("exec", code, py.builtins.callAttr("dict"))
+                                // runner.run_script sets __name__/__file__/cwd
+                                // and reports sys.exit() instead of dying.
+                                val runner = py.getModule("runner")
+                                val out = runner.callAttr("run_script", scriptPath.absolutePath).toString()
+                                if (out.isNotEmpty()) onOutput(out)
                             }
                         }
                         val out = buf.callAttr("getvalue").toString()

@@ -12,21 +12,29 @@ import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
 
 internal fun MainActivity.importZipCartridge(uri: Uri) {
-    val rawName = resolveFileName(uri)?.substringBeforeLast('.') ?: "cart_${System.currentTimeMillis()}"
-    val destDir = File(internalGamesDir, rawName).apply { mkdirs() }
+    val rawName = File(resolveFileName(uri)?.substringBeforeLast('.') ?: "cart_${System.currentTimeMillis()}")
+        .name.ifBlank { "cart_${System.currentTimeMillis()}" }
+    // Extract to a temp folder first, then decide placement:
+    //  - ZIP root has manifest.json/index.html  -> a cartridge project folder
+    //  - otherwise (e.g. our own library export) -> merge into games root,
+    //    so export -> import round-trips instead of hiding everything one
+    //    folder too deep for the library scan.
+    val tempDir = File(cacheRunDir, "zip_import_${System.currentTimeMillis()}").apply { mkdirs() }
     var count = 0
     val maxEntries = 2000
     val maxTotalBytes = 100L * 1024L * 1024L
     var totalBytes = 0L
     val buf = ByteArray(8192)
     try {
-        val basePrefix = destDir.canonicalPath + File.separator
-        contentResolver.openInputStream(uri)?.use { input ->
-            ZipInputStream(input).use { zis ->
+        val basePrefix = tempDir.canonicalPath + File.separator
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("could not open ZIP stream")
+        input.use { stream ->
+            ZipInputStream(stream).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     if (++count > maxEntries) throw IllegalStateException("Too many ZIP entries (max $maxEntries)")
-                    val outFile = File(destDir, entry.name)
+                    val outFile = File(tempDir, entry.name)
                     if (outFile.canonicalPath.startsWith(basePrefix)) {
                         if (entry.isDirectory) {
                             outFile.mkdirs()
@@ -48,11 +56,59 @@ internal fun MainActivity.importZipCartridge(uri: Uri) {
                 }
             }
         }
-        outputView.text = "Imported cartridge '$rawName' ($count files)"
+        // Single wrapping folder (common for shared cartridges): unwrap it.
+        var root = tempDir
+        val top = tempDir.listFiles()?.toList() ?: emptyList()
+        if (top.size == 1 && top[0].isDirectory &&
+            (File(top[0], "manifest.json").exists() || File(top[0], "index.html").exists())
+        ) {
+            root = top[0]
+        }
+        val isCartridge = File(root, "manifest.json").exists() || File(root, "index.html").exists()
+        val destRoot = if (isCartridge) {
+            File(internalGamesDir, if (root == tempDir) rawName else root.name).apply { mkdirs() }
+        } else {
+            internalGamesDir
+        }
+        root.walkTopDown().filter { it.isFile }.forEach { f ->
+            val rel = f.relativeTo(root).path
+            val dest = File(destRoot, rel)
+            if (dest.canonicalPath.startsWith(destRoot.canonicalPath + File.separator)) {
+                dest.parentFile?.mkdirs()
+                f.inputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
+            }
+        }
+        outputView.text = if (isCartridge) {
+            "Imported cartridge '$rawName' ($count files)"
+        } else {
+            "Imported $count files into games library"
+        }
     } catch (e: Throwable) {
         outputView.text = "ZIP import error: ${e.message}"
+    } finally {
+        tempDir.deleteRecursively()
     }
     refreshList()
+}
+
+/** Orientation + scenes from a cartridge manifest, for non-web entries.
+ *  (Web entries go through launchCartridgeManifest, which also loads.) */
+internal fun MainActivity.applyCartridgeManifest(dir: File) {
+    try {
+        val mf = File(dir, "manifest.json")
+        if (!mf.exists()) return
+        val obj = JSONObject(mf.readText())
+        when (obj.optString("orientation", "").lowercase()) {
+            "landscape" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "portrait" -> requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        val scenesObj = obj.optJSONObject("scenes")
+        if (scenesObj != null) {
+            sharedKv["cartridge_scenes"] = scenesObj.toString()
+        }
+        currentWebDir = dir.absolutePath
+    } catch (_: Throwable) {
+    }
 }
 
 internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
@@ -93,7 +149,7 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
             }
             currentWebDir = baseDir.absolutePath
             webContainer.visibility = View.VISIBLE
-            gameWebView.loadUrl("file://${entry.absolutePath}")
+            gameWebView.loadUrl(android.net.Uri.fromFile(entry).toString())
             outputView.text = "Loaded cartridge '$name' → ${entry.name} (pre-flight: ${cFiles.size}C, ${luaFiles.size}LUA)"
             if (cFiles.isNotEmpty() || luaFiles.isNotEmpty()) {
                 executor.submit {
@@ -101,7 +157,7 @@ internal fun MainActivity.launchCartridgeManifest(dir: File): Boolean {
                     for (cf in cFiles) {
                         val out = try {
                             nativeCall("preflight:" + cf.name)
-                            runC(cf.readText())
+                            runC(cf.readText(), dir.absolutePath)
                         } catch (e: Throwable) {
                             "C err: ${e.message ?: e.javaClass.simpleName}"
                         }

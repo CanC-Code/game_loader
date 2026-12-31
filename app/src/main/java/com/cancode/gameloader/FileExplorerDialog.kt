@@ -134,23 +134,35 @@ internal fun MainActivity.showFileExplorerDialog() {
 }
 
 internal fun MainActivity.openFileInEditor(f: File) {
-    currentEditingFile = f
-    val rel = f.relativeTo(internalGamesDir).path
-    editFileName.setText(rel)
+    // Route by type BEFORE touching editor state, so Save can never write
+    // stale code over an image/binary that was merely inspected.
+    if (FileRoutingGuard.isImage(f)) {
+        ImageViewerDialog(this, f).show()
+        return
+    }
+    if (FileRoutingGuard.isBinary(f)) {
+        android.widget.Toast.makeText(
+            this, "Binary file skipped in editor: ${f.name}",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+        return
+    }
     try {
-        if (FileRoutingGuard.isImage(f)) {
-                        ImageViewerDialog(this, f).show()
-                    } else if (FileRoutingGuard.isBinary(f)) {
-                        android.widget.Toast.makeText(this, "Binary file skipped in editor: ${f.name}", android.widget.Toast.LENGTH_SHORT).show()
-                    } else {
-                        editCodeArea.setText(f.readText())
-                    }
+        val rel = try {
+            f.relativeTo(internalGamesDir).path
+        } catch (_: Throwable) {
+            f.name
+        }
+        currentEditingFile = f
+        editFileName.setText(rel)
+        editCodeArea.setText(f.readText())
+        val ext = f.extension.lowercase()
+        if (ext in setOf("py", "html", "js", "lua", "c")) {
+            applyEditorLang?.invoke(ext, false) ?: run { editorLang = ext }
+        }
+        setMode(editMode = true)
     } catch (e: Throwable) {
         outputView.text = "Read error: ${e.message}"
-    }
-    val ext = f.extension.lowercase()
-    if (ext in setOf("py", "html", "js", "lua")) {
-        editorLang = ext
     }
     refreshEditorFileTabs()
 }

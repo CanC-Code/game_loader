@@ -1,3 +1,4 @@
+import ast
 import io
 import os
 import sys
@@ -21,6 +22,24 @@ def list_games(games_dir: str) -> list[str]:
     )
 
 
+def _purge_game_modules(work_dir: str) -> None:
+    """Drop cached modules imported from the game folder so editing a
+    helper module and re-running main picks up the new code."""
+    base = os.path.realpath(work_dir)
+    for name, mod in list(sys.modules.items()):
+        path = getattr(mod, "__file__", None)
+        if path and os.path.realpath(path).startswith(base + os.sep):
+            del sys.modules[name]
+    # Stale .pyc (same size + mtime granularity) can resurrect old code.
+    cache = os.path.join(base, "__pycache__")
+    if os.path.isdir(cache):
+        for f in os.listdir(cache):
+            try:
+                os.remove(os.path.join(cache, f))
+            except OSError:
+                pass
+
+
 def run_script(script_path: str) -> str:
     buf = io.StringIO()
     work_dir = os.path.dirname(os.path.abspath(script_path))
@@ -30,13 +49,23 @@ def run_script(script_path: str) -> str:
         if work_dir not in sys.path:
             sys.path.insert(0, work_dir)
             added_path = True
+        _purge_game_modules(work_dir)
         os.chdir(work_dir)
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             runpy.run_path(script_path, run_name="__main__")
-    except Exception:
+    except SystemExit as e:
+        # A game calling sys.exit()/exit() is quitting normally, not crashing
+        # the host. Report the code instead of letting it propagate.
+        code = e.code
+        if code not in (None, 0):
+            print(f"[exit {code}]", file=buf)
+    except BaseException:
         traceback.print_exc(file=buf)
     finally:
-        os.chdir(old_cwd)
+        try:
+            os.chdir(old_cwd)
+        except OSError:
+            pass
         if added_path and work_dir in sys.path:
             sys.path.remove(work_dir)
     return buf.getvalue() or "(finished with no output)"
@@ -47,12 +76,30 @@ def eval_expr(code: str) -> str:
     try:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             try:
-                res = eval(code, _REPL_GLOBALS)
+                tree = ast.parse(code, mode="exec")
+            except SyntaxError:
+                # Let eval/exec raise the real error below.
+                tree = None
+            if tree is not None and tree.body and isinstance(tree.body[-1], ast.Expr):
+                # Echo the final expression like a real REPL:
+                # "x = 1; x + 1" -> 2, not "(ok)".
+                last = tree.body.pop()
+                if tree.body:
+                    exec(compile(tree, "<repl>", "exec"), _REPL_GLOBALS)
+                res = eval(
+                    compile(ast.Expression(last.value), "<repl>", "eval"),
+                    _REPL_GLOBALS,
+                )
                 if res is not None:
                     print(repr(res))
-            except SyntaxError:
+            elif tree is not None:
+                exec(compile(tree, "<repl>", "exec"), _REPL_GLOBALS)
+            else:
                 exec(code, _REPL_GLOBALS)
-    except Exception:
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            print(f"[exit {e.code}]", file=buf)
+    except BaseException:
         traceback.print_exc(file=buf)
     return buf.getvalue() or "(ok)"
 
@@ -75,7 +122,9 @@ def handle_bridge(payload_json: str, work_dir: str = "") -> str:
             out = eval_expr(str(msg.get("code", "")))
             return json.dumps({"ok": True, "output": out})
 
-        if action == "run_file" and work_dir:
+        if action == "run_file":
+            if not work_dir:
+                return json.dumps({"ok": False, "error": "no active cartridge"})
             base = os.path.realpath(work_dir)
             target = os.path.realpath(os.path.join(base, str(msg.get("file", ""))))
             # Same canonical-path guard the Kotlin bridge uses: the file
@@ -86,7 +135,8 @@ def handle_bridge(payload_json: str, work_dir: str = "") -> str:
                 return json.dumps({"ok": True, "output": run_script(target)})
             return json.dumps({"ok": False, "error": f"File not found: {target}"})
 
-        return json.dumps({"ok": True, "received": msg})
+        # Unknown actions are errors, not false successes a game can't detect.
+        return json.dumps({"ok": False, "error": f"unknown action: {action}"})
     except Exception as e:
         return json.dumps({"ok": False, "error": str(e)})
 
@@ -97,11 +147,11 @@ def run_sample() -> str:
 
 def validate_code(code: str, lang: str = "py") -> str:
     """Fast, non-executing syntax validation returning JSON {ok, line, col, message}."""
-    import ast
     if lang == "py":
         try:
-            ast.parse(code)
-            return json.dumps({"ok": True, "message": "Syntax OK (Python AST)"})
+            # compile() catches top-level return/await that ast.parse accepts.
+            compile(code, "<editor>", "exec")
+            return json.dumps({"ok": True, "message": "Syntax OK (Python compiler)"})
         except SyntaxError as e:
             return json.dumps({
                 "ok": False,

@@ -45,6 +45,7 @@ internal fun MainActivity.applyFilter() {
         "PY" -> allGames.filter { it.badge == "PY" }
         "WEB" -> allGames.filter { it.isWeb }
         "LUA" -> allGames.filter { it.isLua }
+        "C" -> allGames.filter { it.isC }
         else -> allGames
     }
     val filtered = if (activeSearchQuery.isBlank()) byType else {
@@ -52,6 +53,9 @@ internal fun MainActivity.applyFilter() {
     }
     games.addAll(filtered)
     adapter.notifyDataSetChanged()
+    if (games.isEmpty() && allGames.isNotEmpty()) {
+        emptyView.text = "No games match the current search/filter."
+    }
     emptyView.visibility = if (games.isEmpty()) View.VISIBLE else View.GONE
     gameRecycler.visibility = if (games.isEmpty()) View.GONE else View.VISIBLE
 }
@@ -83,6 +87,22 @@ internal fun MainActivity.loadInternalGames() {
             }
         }
 
+    // 1b. Standalone scripts one folder deep (e.g. editor subfolder saves),
+    // excluding project folders already listed above.
+    internalGamesDir.listFiles()
+        ?.filter { it.isDirectory && !File(it, "manifest.json").exists() }
+        ?.sortedBy { it.name.lowercase() }
+        ?.forEach { dir ->
+            dir.listFiles()
+                ?.filter { it.isFile && it.extension.lowercase() in setOf("py", "html", "htm", "js", "lua", "c") }
+                ?.sortedBy { it.name.lowercase() }
+                ?.forEach { f ->
+                    if (games.none { it.localFile == f }) {
+                        games.add(GameEntry("${dir.name}/${f.name}", f, null))
+                    }
+                }
+        }
+
     // 2. Load top-level standalone scripts via Python runner
     val py = Python.getInstance().getModule("runner")
     py.callAttr("list_games", internalGamesDir.absolutePath)
@@ -94,28 +114,74 @@ internal fun MainActivity.loadInternalGames() {
 }
 
 internal fun MainActivity.openInEditor(entry: GameEntry) {
-    val content = when {
-        entry.localFile != null -> entry.localFile.readText()
-        entry.safUri != null -> contentResolver.openInputStream(entry.safUri)
-            ?.bufferedReader()?.use { it.readText() } ?: ""
-        else -> ""
+    // Assets/binaries go to the viewer, never into the text editor.
+    if (entry.localFile != null && FileRoutingGuard.isImage(entry.localFile)) {
+        ImageViewerDialog(this, entry.localFile).show()
+        return
     }
-    editFileName.setText(entry.name)
-    editCodeArea.setText(content)
-    setMode(editMode = true)
+    if (entry.ext !in setOf("py", "html", "htm", "js", "lua", "c", "h", "json", "txt", "md")) {
+        outputView.text = "Not editable as text: ${entry.name}"
+        return
+    }
+    try {
+        val content = when {
+            entry.localFile != null -> entry.localFile.readText()
+            entry.safUri != null -> contentResolver.openInputStream(entry.safUri)
+                ?.bufferedReader()?.use { it.readText() }
+                ?: throw IllegalStateException("could not open ${entry.name}")
+            else -> ""
+        }
+        // Project entries carry a display title ("Name [PROJ]"); the editor
+        // filename must be the real relative path or Save forks a new file.
+        val displayName = entry.localFile?.let { f ->
+            try {
+                f.relativeTo(internalGamesDir).path
+            } catch (_: Throwable) {
+                f.name
+            }
+        } ?: entry.name
+        editFileName.setText(displayName)
+        editCodeArea.setText(content)
+        val lang = when (entry.ext) {
+            "htm" -> "html"
+            "h" -> "c"
+            else -> entry.ext
+        }
+        if (lang in setOf("py", "html", "js", "lua", "c")) {
+            applyEditorLang?.invoke(lang, false) ?: run { editorLang = lang }
+        }
+        setMode(editMode = true)
+    } catch (e: Throwable) {
+        outputView.text = "Edit error: ${e.message ?: "could not open ${entry.name}"}"
+    }
 }
 
 internal fun MainActivity.confirmDelete(entry: GameEntry) {
+    val projectDir = entry.localFile?.parentFile?.takeIf { parent ->
+        entry.isProject && parent != internalGamesDir && File(parent, "manifest.json").exists()
+    }
     AlertDialog.Builder(this)
         .setTitle("Delete ${entry.name}?")
-        .setMessage("This will remove the file from your active games folder.")
-        .setPositiveButton("Delete") { _, _ ->
-            if (entry.localFile != null) {
-                entry.localFile.delete()
-            } else if (entry.safUri != null) {
-                DocumentFile.fromSingleUri(this, entry.safUri)?.delete()
+        .setMessage(
+            if (projectDir != null) {
+                "This deletes the whole project folder '${projectDir.name}' and everything in it."
+            } else {
+                "This will remove the file from your active games folder."
             }
-            outputView.text = "Deleted: ${entry.name}"
+        )
+        .setPositiveButton("Delete") { _, _ ->
+            val ok = try {
+                when {
+                    projectDir != null -> projectDir.deleteRecursively()
+                    entry.localFile != null -> entry.localFile.delete()
+                    entry.safUri != null ->
+                        DocumentFile.fromSingleUri(this, entry.safUri)?.delete() == true
+                    else -> false
+                }
+            } catch (_: Throwable) {
+                false
+            }
+            outputView.text = if (ok) "Deleted: ${entry.name}" else "Delete failed: ${entry.name}"
             refreshList()
         }
         .setNegativeButton("Cancel", null)
@@ -123,14 +189,32 @@ internal fun MainActivity.confirmDelete(entry: GameEntry) {
 }
 
 internal fun MainActivity.importScript(uri: Uri) {
-    val rawName = resolveFileName(uri) ?: "game_${System.currentTimeMillis()}.py"
-    val name = File(rawName).name.replace("..", "_").ifBlank { "game_${System.currentTimeMillis()}.py" }
-    val destName = if (name.substringAfterLast('.', "").lowercase() in supportedExts) name else "$name.py"
-    val dest = File(internalGamesDir, destName)
-    contentResolver.openInputStream(uri)?.use { input ->
-        dest.outputStream().use { output -> input.copyTo(output) }
+    try {
+        val rawName = resolveFileName(uri) ?: "game_${System.currentTimeMillis()}.py"
+        val name = File(rawName).name.replace("..", "_").ifBlank { "game_${System.currentTimeMillis()}.py" }
+        val destName = if (name.substringAfterLast('.', "").lowercase() in supportedExts) name else "$name.py"
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("could not open import stream")
+        val folderUri = getSavedFolderUri()
+        if (folderUri != null) {
+            // Import into the active SAF folder, or the game would be
+            // invisible in the library (which lists only that folder).
+            val tree = DocumentFile.fromTreeUri(this, folderUri)
+                ?: throw IllegalStateException("custom folder unavailable")
+            val existing = tree.findFile(destName)
+            val target = existing ?: tree.createFile("text/plain", destName)
+                ?: throw IllegalStateException("could not create $destName in custom folder")
+            val out = contentResolver.openOutputStream(target.uri, "wt")
+                ?: throw IllegalStateException("could not write $destName")
+            input.use { stream -> out.use { stream.copyTo(it) } }
+        } else {
+            val dest = File(internalGamesDir, destName)
+            input.use { stream -> dest.outputStream().use { stream.copyTo(it) } }
+        }
+        outputView.text = "Imported: $destName"
+    } catch (e: Throwable) {
+        outputView.text = "Import error: ${e.message ?: "failed"}"
     }
-    outputView.text = "Imported: $destName"
     refreshList()
 }
 

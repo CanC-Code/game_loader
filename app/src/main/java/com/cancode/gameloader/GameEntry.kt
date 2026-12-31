@@ -22,7 +22,8 @@ data class GameEntry(
         ext == "js" -> "JS"
         ext == "lua" -> "LUA"
         ext == "c" || ext == "cpp" || ext == "h" -> "C"
-        else -> "PY"
+        ext == "py" -> "PY"
+        else -> ext.uppercase().take(4).ifBlank { "FILE" }
     }
     val isWeb: Boolean get() = ext == "html" || ext == "htm" || ext == "js"
     val isLua: Boolean get() = ext == "lua"
