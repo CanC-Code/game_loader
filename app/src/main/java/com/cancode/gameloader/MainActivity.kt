@@ -205,6 +205,32 @@ class MainActivity : AppCompatActivity() {
                         val m = JSONObject()
                         sharedKv.forEach { (k, v) -> m.put(k, v) }
                         JSONObject().put("ok", true).put("data", m).toString()
+                                        } else if (obj.optString("action") == "sql") {
+                        // SQLite: persistent structured state for cartridges.
+                        try {
+                            val dbFile = java.io.File(filesDir, "cartridge_state.db")
+                            val db = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+                            val stmt = obj.optString("sql", "")
+                            val argsArr = obj.optJSONArray("args")
+                            val args = Array(argsArr?.length() ?: 0) { i -> argsArr!!.optString(i) }
+                            val trimmed = stmt.trimStart().lowercase()
+                            val out = JSONObject().put("ok", true)
+                            if (trimmed.startsWith("select") || trimmed.startsWith("pragma")) {
+                                val cur = db.rawQuery(stmt, args)
+                                val rows = org.json.JSONArray()
+                                while (cur.moveToNext()) {
+                                    val row = JSONObject()
+                                    for (c in 0 until cur.columnCount) row.put(cur.getColumnName(c), cur.getString(c) ?: "")
+                                    rows.put(row)
+                                }
+                                cur.close(); out.put("rows", rows)
+                            } else {
+                                db.execSQL(stmt, args); out.put("rows", org.json.JSONArray())
+                            }
+                            db.close(); out.toString()
+                        } catch (e: Throwable) {
+                            JSONObject().put("ok", false).put("error", e.message ?: "sql error").toString()
+                        }
                     } else if (obj.optString("action") == "device") {
                         val cmd = obj.optString("cmd")
                         runOnUiThread {
