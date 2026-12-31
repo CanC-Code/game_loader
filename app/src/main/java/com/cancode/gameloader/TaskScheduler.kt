@@ -65,19 +65,23 @@ class TaskScheduler(
             mainHandler.post { onStats(remaining, elapsedMs, status, errSnapshot) }
 
             if (remaining > 0 && !closed.get() && running.get()) {
-                val reschedule: Runnable = object : Runnable {
-                    override fun run() {
-                        val hasWork = synchronized(queue) { queue.isNotEmpty() }
-                        if (!closed.get() && running.get() && hasWork) {
-                            worker.execute(tickRunnable)
-                        }
-                    }
-                }
-                mainHandler.postDelayed(reschedule, 16L)
+                scheduleNextTick()
             } else {
                 running.set(false)
             }
         }
+    }
+
+
+    private fun scheduleNextTick() {
+        mainHandler.postDelayed({
+            val hasWork = synchronized(queue) { queue.isNotEmpty() }
+            if (!closed.get() && running.get() && hasWork) {
+                worker.execute(tickRunnable)
+            } else {
+                running.set(false)
+            }
+        }, 16L)
     }
 
     fun submit(label: String, priority: Priority = Priority.NORMAL, action: () -> Unit) {
