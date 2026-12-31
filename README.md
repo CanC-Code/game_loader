@@ -41,3 +41,13 @@ gradle assembleDebug
 Built automatically on push to `main` and `feature/**` via
 `.github/workflows/android_build.yml` (`PythonGameLoader-Debug-APK`).
 CI currently compiles only — there are no unit tests or lint checks yet.
+
+## Native game path (v3.0)
+- GLES3 renderer: merged GLB loader (all node primitives + matrices),
+  instanced tinted fleets, GLSL sky, hemisphere/specular/rim lighting.
+- Native touch HUD overlay owns gameplay input; menus stay tappable.
+- Bridge actions: `native_surface`, `gl_mesh`, `gl_instances` (x,y,z,scale,tint),
+  `gl_state`, `gl_fps`, `hud_state`, `sql` (SQLite persistent state).
+- Signed release builds via GitHub Actions secrets
+  (`SIGNING_KEY_BASE64`, store/key passwords, `KEY_ALIAS`).
+- Long-press a library card for cartridge details; editor warns on unsaved edits.
