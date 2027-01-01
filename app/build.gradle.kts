@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 48
-        versionName = "5.25"
+        versionCode = 49
+        versionName = "5.26"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -161,12 +161,12 @@ tasks.configureEach {
 }
 
 // CI diagnosis: emit failed task + cause chain as annotations (logs need admin).
-gradle.taskGraph.afterTask {
+gradle.taskGraph.afterTask { task ->
     state.failure?.let { f ->
         var c: Throwable? = f; var depth = 0
         while (c != null && depth < 6) {
             val msg = (c.message ?: c.javaClass.simpleName).replace("%","%25").replace("\n","%0A").take(900)
-            println("::error title=BUILD-FAIL ${'$'}path::${'$'}msg")
+            println("::error title=BUILD-FAIL " + task.path + "::" + msg)
             c = c.cause; depth++
         }
     }
