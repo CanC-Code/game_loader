@@ -555,11 +555,43 @@ class MainActivity : AppCompatActivity() {
                             obj.optDouble("gb", 0.34).toFloat(),
                             obj.optDouble("fog", 0.016).toFloat())
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
-                    } else if (obj.optString("action") == "lua") {
-                        val code = obj.optString("code", "")
-                        val out = evalLua(code)
-                        JSONObject().put("ok", !out.startsWith("Lua error"))
-                            .put("runtime", "lua").put("output", out).toString()
+                    } else if (obj.optString("action") == "lua" || obj.optString("action") == "c_file" || obj.optString("action") == "lua_file") {
+                        // lua_file/c_file: execute a cartridge-contained source file
+                        // (optional "call" snippet appended, e.g. to invoke a returned
+                        // table's function) so shipped .lua/.c files are the code that
+                        // actually runs, not inline duplicates. Containment mirrors
+                        // scene/gl_texture: canonical path must stay in cartridge dir.
+                        val act = obj.optString("action")
+                        val code = if (act == "lua") obj.optString("code", "") else {
+                            val rel = obj.optString("file", "")
+                            val baseDir = if (currentWebDir.isBlank()) null else File(currentWebDir).canonicalFile
+                            val target = if (baseDir == null || rel.isBlank()) null
+                                else File(baseDir, rel).canonicalFile
+                            if (baseDir == null || target == null ||
+                                !target.path.startsWith(baseDir.path + File.separator) ||
+                                !target.isFile) ""
+                            else {
+                                val src = target.readText()
+                                val call = obj.optString("call", "")
+                                // Lua modules end in `return Table`; wrap so the
+                                // call snippet can use it as __m after the return.
+                                if (act == "lua_file" && call.isNotBlank())
+                                    "local __m = (function()\n" + src + "\nend)()\n" + call
+                                else src + "\n" + call
+                            }
+                        }
+                        if (code.isBlank()) {
+                            JSONObject().put("ok", false)
+                                .put("error", "source file missing or outside cartridge").toString()
+                        } else if (act == "c_file") {
+                            val out = runC(code)
+                            JSONObject().put("ok", !out.startsWith("Error:") && !out.startsWith("C error"))
+                                .put("runtime", "c").put("output", out).toString()
+                        } else {
+                            val out = evalLua(code)
+                            JSONObject().put("ok", !out.startsWith("Lua error"))
+                                .put("runtime", "lua").put("output", out).toString()
+                        }
                     } else if (obj.optString("action") == "scene") {
                         val sceneName = obj.optString("name", "")
                         val scenesJson = sharedKv["cartridge_scenes"]
