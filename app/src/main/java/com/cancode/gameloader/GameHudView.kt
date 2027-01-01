@@ -105,6 +105,10 @@ class GameHudView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!active) return false // menus/close stay tappable
+        // Top chrome (Pad/Reload/Close, MAP/NATIVE/SAVE) must stay tappable
+        // even in gameplay: never claim touches in the top quarter.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+            event.getY(event.actionIndex) < height * 0.25f) return false
         val action = event.actionMasked
         val idx = event.actionIndex
         val id = event.getPointerId(idx)
@@ -119,7 +123,7 @@ class GameHudView @JvmOverloads constructor(
                         pressed.add(b.name); btnIds[id] = b.name; handled = true; break
                     }
                 }
-                if (!handled) {
+                if (!handled && y > height * 0.45f) {
                     if (x < width * 0.5f && stickId < 0) {
                         stickId = id; updateStick(x, y)
                     } else if (aimId < 0) {
