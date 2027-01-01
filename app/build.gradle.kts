@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 44
-        versionName = "5.21"
+        versionCode = 45
+        versionName = "5.22"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -92,8 +92,8 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
     environment("GL_NDK_DIR", ndkDir)
     commandLine("bash", "-c", """
         set -uo pipefail
-        stage() { echo "RUST-STAGE: ${'$'}*"; }
-        fail() { echo "RUST-FAIL: ${'$'}*"; exit 1; }
+        stage() { echo "RUST-STAGE: ${'$'}*"; echo "::notice title=RUST-STAGE::${'$'}*"; }
+        fail() { echo "RUST-FAIL: ${'$'}*"; echo "::error title=RUST-FAIL::${'$'}*"; exit 1; }
         stage "start CI=${'$'}{CI:-} GL_NDK_DIR=${'$'}{GL_NDK_DIR:-} ANDROID_HOME=${'$'}{ANDROID_HOME:-} ANDROID_NDK_HOME=${'$'}{ANDROID_NDK_HOME:-} ANDROID_NDK_LATEST_HOME=${'$'}{ANDROID_NDK_LATEST_HOME:-}"
         command -v cargo >/dev/null 2>&1 || { [ "${'$'}{CI:-}" = "true" ] && fail "cargo not found in CI"; echo "WARNING: cargo absent; building WITHOUT Rust"; exit 0; }
         cargo --version || fail "cargo --version"
@@ -114,7 +114,7 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
         BIN="${'$'}(ls -d "${'$'}NDK"/toolchains/llvm/prebuilt/*/bin 2>/dev/null | head -n 1 || true)"
         [ -n "${'$'}BIN" ] && [ -d "${'$'}BIN" ] || fail "no llvm bin under ${'$'}NDK"
         stage "BIN=${'$'}BIN"
-        pick_clang() { ls "${'$'}BIN/${'$'}1-linux-android"*"-clang" 2>/dev/null | grep -v clang++ | sort -V | tail -n 1; }
+        pick_clang() { if [ -x "${'$'}BIN/${'$'}1-linux-android24-clang" ]; then echo "${'$'}BIN/${'$'}1-linux-android24-clang"; else ls "${'$'}BIN/${'$'}1-linux-android"*"-clang" 2>/dev/null | grep -v clang++ | sort -V | tail -n 1; fi; }
         CLANG_ARM="${'$'}(pick_clang aarch64)"; CLANG_X64="${'$'}(pick_clang x86_64)"
         [ -n "${'$'}CLANG_ARM" ] || fail "no aarch64 clang in ${'$'}BIN"
         [ -n "${'$'}CLANG_X64" ] || fail "no x86_64 clang in ${'$'}BIN"
