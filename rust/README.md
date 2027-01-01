@@ -1,11 +1,13 @@
 # Rust kernels — executing
 
-CI (`.github/workflows/android_build.yml`) installs the Rust toolchain with
-`aarch64-linux-android` + `x86_64-linux-android` targets, runs
-`cargo test`, cross-builds the crate in `kernels/` as a staticlib for both
-ABIs using the runner NDK clang linkers, verifies the exported symbols, and
+Gradle task `buildRustKernels` (wired before the native build, so plain
+`assembleRelease` in CI does it — no workflow edit needed) runs
+`cargo test`, adds `aarch64-linux-android` + `x86_64-linux-android`
+targets, cross-builds the crate in `kernels/` as a staticlib for both
+ABIs using the NDK clang linkers, verifies the exported symbols, and
 stages `libgl_kernels.a` where CMake links it into
-`libgameloader_native.so` (`GL_HAS_RUST=1`).
+`libgameloader_native.so` (`GL_HAS_RUST=1`). Without cargo on PATH it
+warns loudly and builds without Rust.
 
 Cartridges call it through the bridge:
 

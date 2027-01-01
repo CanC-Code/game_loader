@@ -72,3 +72,62 @@ dependencies {
     implementation("org.luaj:luaj-jse:3.0.1")
     testImplementation("junit:junit:4.13.2")
 }
+
+// ---- Rust kernels: built by Gradle itself (no workflow edit needed) ----
+// Runs cargo test, cross-builds the staticlib for each ABI with the NDK
+// clang linkers, stages libgl_kernels.a where CMake links it, and verifies
+// exported symbols. Skips with a loud warning only when cargo is absent
+// (local dev without Rust); in CI cargo is present and failures fail build.
+val rustKernelsDir = rootProject.file("rust/kernels")
+val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
+    group = "build"
+    description = "cargo test + cross-build Rust kernels staticlib per ABI"
+    inputs.dir(rustKernelsDir.resolve("src"))
+    inputs.file(rustKernelsDir.resolve("Cargo.toml"))
+    outputs.files(
+        rustKernelsDir.resolve("target/arm64-v8a/libgl_kernels.a"),
+        rustKernelsDir.resolve("target/x86_64/libgl_kernels.a")
+    )
+    val ndkDir = try { android.ndkDirectory.absolutePath } catch (_: Throwable) { "" }
+    environment("GL_NDK_DIR", ndkDir)
+    commandLine("bash", "-c", """
+        set -euo pipefail
+        if ! command -v cargo >/dev/null 2>&1; then
+          echo "WARNING: cargo not found; building WITHOUT Rust kernels (bridge reports available:false)"
+          exit 0
+        fi
+        NDK="${'$'}{ANDROID_NDK_HOME:-${'$'}{ANDROID_NDK_LATEST_HOME:-${'$'}GL_NDK_DIR}}"
+        if [ -z "${'$'}NDK" ] || [ ! -d "${'$'}NDK" ]; then
+          NDK="${'$'}(ls -d "${'$'}ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+        fi
+        echo "Rust kernels: using NDK ${'$'}NDK"
+        BIN="${'$'}NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        if [ ! -d "${'$'}BIN" ]; then BIN="${'$'}NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"; fi
+        ls "${'$'}BIN" | grep -E 'aarch64-linux-android24-clang${'$'}|x86_64-linux-android24-clang${'$'}'
+        rustup target add aarch64-linux-android x86_64-linux-android
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${'$'}BIN/aarch64-linux-android24-clang"
+        export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${'$'}BIN/x86_64-linux-android24-clang"
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="${'$'}BIN/llvm-ar"
+        export CARGO_TARGET_X86_64_LINUX_ANDROID_AR="${'$'}BIN/llvm-ar"
+        export CC_aarch64_linux_android="${'$'}BIN/aarch64-linux-android24-clang"
+        export CC_x86_64_linux_android="${'$'}BIN/x86_64-linux-android24-clang"
+        cd "${'$'}1"
+        cargo test --release
+        cargo build --release --target aarch64-linux-android
+        cargo build --release --target x86_64-linux-android
+        mkdir -p target/arm64-v8a target/x86_64
+        cp target/aarch64-linux-android/release/libgl_kernels.a target/arm64-v8a/
+        cp target/x86_64-linux-android/release/libgl_kernels.a target/x86_64/
+        ls -lh target/arm64-v8a/libgl_kernels.a target/x86_64/libgl_kernels.a
+        for abi in arm64-v8a x86_64; do
+          echo "Rust symbols in ${'$'}abi:"
+          "${'$'}BIN/llvm-nm" "target/${'$'}abi/libgl_kernels.a" | grep -E ' T gl_(rust_version|bomb_damage|warp_fov|ai_skill|charge_damage)${'$'}'
+        done
+    """.trimIndent(), "buildRustKernels", rustKernelsDir.absolutePath)
+}
+tasks.configureEach {
+    if (name.startsWith("externalNativeBuild") || name.startsWith("generateJsonModel") ||
+        name == "preBuild") {
+        dependsOn(buildRustKernels)
+    }
+}
