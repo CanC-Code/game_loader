@@ -115,7 +115,7 @@ class GameHudView @JvmOverloads constructor(
         // 5.29 context declutter: LOAD/FLEET/BENCH only where they act
         // (space/approach); combat buttons hidden landed. Unknown/empty
         // context (older cartridges) keeps every button.
-        var vis = buttons
+        var vis = buttons.filter { it.name !in setOf("wing","fleet","bench") } // 5.30 assistance fleet dormant
         if (panelLines.isNotEmpty()) vis = vis.filter { it.name !in LOAD_BUTTONS }
         when (hudContext) {
             "descent" -> vis = vis.filter { it.name !in LOAD_BUTTONS }

@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 52
-        versionName = "5.29"
+        versionCode = 53
+        versionName = "5.30"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

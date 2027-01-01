@@ -622,7 +622,7 @@ static float g_gl_fov = 62.0f; /* degrees, gl_state fov (speed widen) */
 static float g_gl_rot[3] = { 0.4f, 0.0f, 0.0f };
 static float g_gl_scale = 1.0f;
 static float g_gl_look[3] = { 0.0f, -0.4f, -6.0f };
-#define GL_MAX_SLOTS 8
+#define GL_MAX_SLOTS 16 /* 5.30 primitive slots 10-14 */
 static float *g_slot_verts[GL_MAX_SLOTS] = {0};
 static size_t g_slot_vcount[GL_MAX_SLOTS] = {0};
 static uint16_t *g_slot_idx[GL_MAX_SLOTS] = {0};
@@ -635,6 +635,8 @@ static float g_gl_fog = 0.016f; /* gl_atmo fog density (weather) */
 static float g_gl_water = 0.0f; /* gl_atmo water level 0..1 (biome) */
 static float g_gl_gravity = 1.0f; /* gl_atmo gravity (planet); 1 = neutral */
 static float g_gl_aurora = 0.0f; /* gl_atmo aurora front strength 0..1 */
+static float g_gl_depth = 0.0f; /* 5.30 atmosphere depth 0 vacuum..1 surface */
+static float g_gl_horizon = 0.52f; /* 5.30 horizon screen Y from pitch */
 /* Terrain texture (gl_texture): RGBA bytes queued from Kotlin, uploaded
    on the GL thread; sampled by terrain kind in the default shader. */
 static unsigned char *g_gl_tex_pending = NULL;
@@ -1001,7 +1003,7 @@ static const char *DEFAULT_VERT_GLSL =
     "out vec2 v_uv;\n"
     "out vec3 v_col;\n"
     "void main() {\n"
-    "    v_norm = a_norm;\n"
+    "    v_norm = normalize(mat3(u_model) * a_norm);\n" /* 5.30 world normals */
     "    v_uv = a_uv;\n"
     "    v_col = a_col;\n"
     "    vec3 impP = a_pos;\n"
@@ -1041,6 +1043,8 @@ static const char *DEFAULT_FRAG_GLSL =
     "uniform float u_water;\n"
     "uniform float u_gravity;\n"
     "uniform float u_aurora;\n"
+    "uniform float u_depth;\n"
+    "uniform float u_horizon;\n"
     "uniform vec3 u_impact_pos;\n"
     "uniform float u_impact_time;\n"
     "uniform float u_impact_on;\n"
@@ -1051,16 +1055,18 @@ static const char *DEFAULT_FRAG_GLSL =
     "void main() {\n"
     "    if (u_sky > 0.5) {\n"
     "        vec2 uv = gl_FragCoord.xy / u_res;\n"
-    "        vec3 zen = vec3(0.008,0.016,0.045);\n"
-    "        vec3 col = mix(u_atmo * 1.25, zen, smoothstep(0.50, 0.96, uv.y));\n"
-    "        col = mix(u_ground * 0.38 + u_atmo * 0.35, col, smoothstep(0.30, 0.52, uv.y));\n"
-    "        float horizon = exp(-abs(uv.y - 0.52) * (11.0 - 3.0 * u_gravity));\n"
-    "        col += u_atmo * 0.85 * horizon;\n"
-    "        float sun = pow(max(0.0, 1.0 - length((uv - vec2(0.72,0.70)) * vec2(1.0,1.7))), 6.0);\n"
-    "        col += vec3(1.0,0.82,0.55) * sun * 0.55;\n"
+    "        vec3 zen = mix(vec3(0.004,0.008,0.028), u_atmo * 0.55 + vec3(0.02,0.05,0.10), u_depth);\n"
+    "        vec3 hor = mix(u_atmo * 0.35, u_atmo * 1.30 + vec3(0.10,0.08,0.05), u_depth);\n"
+    "        vec3 col = mix(hor, zen, smoothstep(u_horizon, 0.98, uv.y));\n"
+    "        col = mix(hor, col, smoothstep(u_horizon - 0.22, u_horizon, uv.y));\n"
+    "        float horizon = exp(-abs(uv.y - u_horizon) * (14.0 - 4.0 * u_depth));\n"
+    "        col += hor * 0.55 * horizon * u_depth;\n"
+    "        vec2 sunP = vec2(0.72, u_horizon + 0.20);\n"
+    "        float sunD = length((uv - sunP) * vec2(1.0,1.7));\n"
+    "        col += vec3(1.0,0.84,0.58) * (pow(max(0.0,1.0-sunD),6.0) * 0.5 + smoothstep(0.045,0.030,sunD) * 0.9);\n"
     "        vec2 g = floor(gl_FragCoord.xy / 3.0);\n"
     "        float h = hash(g);\n"
-    "        float starFade = smoothstep(0.56, 0.82, uv.y);\n"
+    "        float starFade = smoothstep(u_horizon + 0.04, 0.85, uv.y) * (1.0 - u_depth) * (1.0 - u_depth);\n"
     "        if (h > 0.997) col += vec3(0.9) * starFade * (0.5 + 0.5 * sin(u_time * 2.0 + h * 40.0));\n"
     "        float neb = sin(uv.x * 6.0 + u_time * 0.02) * sin(uv.y * 5.0 - u_time * 0.015);\n"
     "        col += vec3(0.03, 0.01, 0.06) * max(neb, 0.0) * starFade;\n"
@@ -1081,9 +1087,25 @@ static const char *DEFAULT_FRAG_GLSL =
     "    float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);\n"
     "    vec3 base = u_tint;\n"
     "    vec3 col;\n"
-    "    if (u_kind > 2.5) { float cn = vnoise(v_pos.xz * 3.0 + v_pos.y * 2.0); "
-        "col = mix(vec3(0.42,0.46,0.54), vec3(0.96,0.95,0.92), clamp(0.35 + 0.65 * n.y + 0.35 * cn, 0.0, 1.0)); "
-        "fragColor = vec4(col, 0.42); return; }\n"
+    "    if (u_kind > 3.5) { vec3 sp = normalize(v_pos); " /* 5.30 planet kind */
+        "float cont = vnoise(sp.xz * 4.0 + sp.y * 3.0) * 0.6 + vnoise(sp.zy * 9.0 - sp.x * 5.0) * 0.4; "
+        "float land = smoothstep(0.46, 0.56, cont); "
+        "vec3 ocean = mix(vec3(0.02,0.10,0.28), vec3(0.05,0.30,0.48), cont); "
+        "vec3 terra = mix(u_ground * 0.55, u_ground * 1.25 + vec3(0.10,0.07,0.02), cont); "
+        "vec3 surf = mix(ocean, terra, land); "
+        "float ice = smoothstep(0.78, 0.92, abs(sp.y)); surf = mix(surf, vec3(0.88,0.92,0.96), ice); "
+        "float swirl = vnoise(sp.xz * 7.0 + vec2(u_time * 0.008, sp.y * 6.0)); "
+        "surf = mix(surf, vec3(0.94), smoothstep(0.62, 0.80, swirl) * 0.55); "
+        "float term = clamp(dot(n, lightDir) * 1.6 + 0.25, 0.04, 1.15); "
+        "float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0); "
+        "col = surf * term + u_atmo * fres * 1.4 + vec3(0.35,0.55,0.85) * fres * 0.35; "
+        "fragColor = vec4(col, 1.0); return; }\n"
+    "    if (u_kind > 2.5) { float cn = vnoise(v_pos.xz * 2.2 + v_pos.y * 1.6); " /* 5.30 soft cloud */
+        "float erode = smoothstep(0.18, 0.72, cn * 0.65 + max(n.y,0.0) * 0.45); "
+        "col = mix(vec3(0.46,0.50,0.58), vec3(0.97,0.96,0.93), clamp(0.30 + 0.70 * n.y + 0.30 * cn, 0.0, 1.0)); "
+        "float cd = length(v_world - u_cam); "
+        "col = mix(col, u_atmo * 1.18 + vec3(0.015), (1.0 - exp(-cd * u_fog)) * 0.85); "
+        "fragColor = vec4(col, 0.50 * erode); return; }\n"
     "    else if (u_kind > 1.5) { col = base * 1.75; }\n"
     "    else if (u_kind > 0.5) {\n"
     "        float hn = clamp((v_pos.y + 4.1) / 2.9, 0.0, 1.0);\n"
@@ -1116,7 +1138,7 @@ static const char *DEFAULT_FRAG_GLSL =
         " + spec * (0.06 + wmask * 0.55);\n"
     "    } else {\n"
     "        if (v_col.r >= 0.0) { vec3 matc = pow(clamp(v_col, 0.0, 1.0), vec3(0.4545));\n"
-    "            base = mix(u_tint, matc * 1.30, 0.82); }\n"
+    "            base = mix(u_tint, matc * 1.0, 0.65); }\n" /* 5.30 not blown white */
     "        if (v_uv.x >= 0.0) { vec2 pg = abs(fract(v_uv * 6.0) - 0.5);\n"
     "            float panel = smoothstep(0.46, 0.50, max(pg.x, pg.y));\n"
     "            base *= 1.0 - panel * 0.16; }\n"
@@ -1129,7 +1151,7 @@ static const char *DEFAULT_FRAG_GLSL =
     "        col += vec3(1.0, 0.45, 0.15) * impGlow * 0.8;\n"
     "    }\n"
     "    float dist = length(v_world - u_cam);\n"
-    "    float fogF = (1.0 - exp(-dist * u_fog * (0.75 + 0.25 * u_gravity))) * (u_kind > 1.5 ? 0.30 : (u_kind > 0.5 ? 0.55 : 0.80));\n"
+    "    float fogF = (1.0 - exp(-dist * u_fog * (0.75 + 0.25 * u_gravity))) * (u_kind > 1.5 ? 0.30 : (u_kind > 0.5 ? 0.92 : 0.80)) /* 5.30 terrain rim fogs out */;\n"
     "    col = mix(col, u_atmo * 1.18 + vec3(0.015), fogF);\n"
     "    fragColor = vec4(col, 1.0);\n"
     "}\n";
@@ -1277,6 +1299,71 @@ static int gl_sphere_visible(const float *vp, float x, float y, float z, float r
     return 1;
 }
 
+
+/* 5.30 procedural primitive slots: 10 planet sphere, 11 cloud puffs,
+   12 rock, 13 tree cone, 14 pad disc. Generated once into slot table;
+   cartridges instance them like GLB slots. No ship hulls borrowed. */
+static void prim_push(float **v, size_t *n, size_t *cap, uint16_t **ix, size_t *in, size_t *icap,
+                      float x,float y,float z,float nx,float ny,float nz) {
+    if (*n >= *cap) { *cap = *cap ? *cap*2 : 1024; *v = (float*)realloc(*v, *cap*GL_VERT_STRIDE*sizeof(float)); }
+    float *d = *v + (*n)*GL_VERT_STRIDE;
+    d[0]=x; d[1]=y; d[2]=z; d[3]=nx; d[4]=ny; d[5]=nz; d[6]=-1; d[7]=-1; d[8]=-1; d[9]=-1; d[10]=-1;
+    (*n)++;
+    (void)ix; (void)in; (void)icap;
+}
+static void prim_tri(uint16_t **ix, size_t *in, size_t *icap, int a,int b,int c) {
+    if (*in + 3 > *icap) { *icap = *icap ? *icap*2 : 2048; *ix = (uint16_t*)realloc(*ix, *icap*sizeof(uint16_t)); }
+    (*ix)[(*in)++]=(uint16_t)a; (*ix)[(*in)++]=(uint16_t)b; (*ix)[(*in)++]=(uint16_t)c;
+}
+static void prim_sphere(float **v,size_t*n,size_t*cap,uint16_t**ix,size_t*in,size_t*icap,
+                        float cx,float cy,float cz,float r,float sy,int lat,int lon,float rough) {
+    int base=(int)*n;
+    for (int i=0;i<=lat;i++){ float th=3.14159265f*i/lat;
+      for (int j=0;j<=lon;j++){ float ph=6.2831853f*j/lon;
+        float rr=r*(1.0f+rough*sinf(ph*3.0f+th*5.0f)*sinf(th*4.0f));
+        float x=cx+rr*sinf(th)*cosf(ph), y=cy+rr*cosf(th)*sy, z=cz+rr*sinf(th)*sinf(ph);
+        float nx=sinf(th)*cosf(ph), ny=cosf(th), nz=sinf(th)*sinf(ph);
+        prim_push(v,n,cap,ix,in,icap,x,y,z,nx,ny,nz); } }
+    for (int i=0;i<lat;i++) for (int j=0;j<lon;j++){
+      int a=base+i*(lon+1)+j, b=a+lon+1;
+      prim_tri(ix,in,icap,a,b,a+1); prim_tri(ix,in,icap,b,b+1,a+1); }
+}
+static void ensure_primitives(void) {
+    static int done=0; if (done) return; done=1;
+    struct {int slot; int kind;} defs[5]={{10,0},{11,1},{12,2},{13,3},{14,4}};
+    for (int di=0;di<5;di++){ int slot=defs[di].slot; if (g_slot_verts[slot]) continue;
+      float *v=NULL; size_t n=0,cap=0; uint16_t *ix=NULL; size_t in=0,icap=0;
+      if (defs[di].kind==0) prim_sphere(&v,&n,&cap,&ix,&in,&icap,0,0,0,1.0f,1.0f,28,40,0.0f);
+      else if (defs[di].kind==1){ /* cloud: flattened puff cluster */
+        prim_sphere(&v,&n,&cap,&ix,&in,&icap,0,0,0,0.85f,0.42f,12,18,0.06f);
+        prim_sphere(&v,&n,&cap,&ix,&in,&icap,-0.75f,-0.08f,0.15f,0.55f,0.38f,10,14,0.06f);
+        prim_sphere(&v,&n,&cap,&ix,&in,&icap,0.78f,-0.05f,-0.10f,0.60f,0.40f,10,14,0.06f);
+        prim_sphere(&v,&n,&cap,&ix,&in,&icap,0.25f,0.28f,0.30f,0.50f,0.42f,10,14,0.06f);
+        prim_sphere(&v,&n,&cap,&ix,&in,&icap,-0.30f,0.22f,-0.35f,0.45f,0.40f,10,14,0.06f);
+      }
+      else if (defs[di].kind==2) prim_sphere(&v,&n,&cap,&ix,&in,&icap,0,0,0,0.9f,0.8f,9,12,0.28f);
+      else if (defs[di].kind==3){ /* tree: cone canopy + trunk */
+        int base=(int)n; int seg=12;
+        prim_push(&v,&n,&cap,&ix,&in,&icap,0,1.15f,0,0,1,0);
+        for(int j=0;j<=seg;j++){float a=6.2831853f*j/seg;
+          prim_push(&v,&n,&cap,&ix,&in,&icap,cosf(a)*0.62f,-0.25f,sinf(a)*0.62f,cosf(a)*0.7f,0.7f,sinf(a)*0.7f);}
+        for(int j=0;j<seg;j++) prim_tri(&ix,&in,&icap,base,base+2+j,base+1+j);
+        prim_sphere(&v,&n,&cap,&ix,&in,&icap,0,-0.65f,0,0.16f,2.2f,6,8,0.0f);
+      } else { /* pad disc */
+        int seg=28; int base=(int)n;
+        prim_push(&v,&n,&cap,&ix,&in,&icap,0,0.06f,0,0,1,0);
+        for(int j=0;j<=seg;j++){float a=6.2831853f*j/seg;
+          prim_push(&v,&n,&cap,&ix,&in,&icap,cosf(a),0.06f,sinf(a),0,1,0);}
+        for(int j=0;j<seg;j++) prim_tri(&ix,&in,&icap,base,base+1+j,base+2+j);
+        int b2=(int)n;
+        for(int j=0;j<=seg;j++){float a=6.2831853f*j/seg;
+          prim_push(&v,&n,&cap,&ix,&in,&icap,cosf(a),0.06f,sinf(a),cosf(a),0,sinf(a));
+          prim_push(&v,&n,&cap,&ix,&in,&icap,cosf(a),-0.10f,sinf(a),cosf(a),0,sinf(a));}
+        for(int j=0;j<seg;j++){int a=b2+j*2; prim_tri(&ix,&in,&icap,a,a+2,a+1); prim_tri(&ix,&in,&icap,a+1,a+2,a+3);}
+      }
+      g_slot_verts[slot]=v; g_slot_vcount[slot]=n; g_slot_idx[slot]=ix; g_slot_icount[slot]=in; g_slot_dirty[slot]=1;
+    }
+}
 static void *gl_render_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&g_win_mutex);
@@ -1428,6 +1515,7 @@ static void *gl_render_thread(void *arg) {
        reverting to the cube/default shader after surface recreation. */
     pthread_mutex_lock(&g_gl_state_mutex);
     if (g_gl_mesh_verts && g_gl_mesh_idx) g_gl_mesh_dirty = 1;
+    ensure_primitives(); /* 5.30 */
     for (int si = 0; si < GL_MAX_SLOTS; si++) if (g_slot_verts[si]) g_slot_dirty[si] = 1;
     if (g_gl_vert_src || g_gl_frag_src) g_gl_shader_dirty = 1;
     pthread_mutex_unlock(&g_gl_state_mutex);
@@ -1521,7 +1609,7 @@ static void *gl_render_thread(void *arg) {
 
         if (prog) {
             float proj[16], view[16], model[16], vp[16], mvp[16];
-            mat4_perspective(proj, g_gl_fov * 0.0174533f, (float)w / (float)h, 0.1f, 100.0f);
+            mat4_perspective(proj, g_gl_fov * 0.0174533f, (float)w / (float)h, 0.25f, 280.0f); /* 5.30 planet limb fits */
             mat4_look_at(view, cx, cy, cz, g_gl_look[0], g_gl_look[1], g_gl_look[2]);
             mat4_model(model, rx, ry, rz, sc);
             mat4_mul(vp, proj, view);
@@ -1552,7 +1640,7 @@ static void *gl_render_thread(void *arg) {
             /* Uniform locations cached per program (was ~14 driver
                lookups every frame); refreshed only when prog changes. */
             static GLuint u_prog_cached = 0;
-            static GLint u_tex, u_texOn, u_fog, u_water, u_gravity, u_aurora, u_mvp, u_time, u_res, u_tint,
+            static GLint u_tex, u_texOn, u_fog, u_water, u_gravity, u_aurora, u_depth, u_horizon, u_mvp, u_time, u_res, u_tint,
                          u_sky, u_atmo, u_ground, u_cam, u_kind, u_model,
                          u_imp_pos, u_imp_age, u_imp_on;
             if (u_prog_cached != prog) {
@@ -1563,6 +1651,8 @@ static void *gl_render_thread(void *arg) {
                 u_water = glGetUniformLocation(prog, "u_water");
                 u_gravity = glGetUniformLocation(prog, "u_gravity");
                 u_aurora = glGetUniformLocation(prog, "u_aurora");
+                u_depth = glGetUniformLocation(prog, "u_depth");
+                u_horizon = glGetUniformLocation(prog, "u_horizon");
                 u_mvp = glGetUniformLocation(prog, "u_mvp");
                 u_time = glGetUniformLocation(prog, "u_time");
                 u_res = glGetUniformLocation(prog, "u_res");
@@ -1583,6 +1673,8 @@ static void *gl_render_thread(void *arg) {
             if (u_water >= 0) glUniform1f(u_water, g_gl_water);
             if (u_gravity >= 0) glUniform1f(u_gravity, g_gl_gravity);
             if (u_aurora >= 0) glUniform1f(u_aurora, g_gl_aurora);
+            if (u_depth >= 0) glUniform1f(u_depth, g_gl_depth);
+            if (u_horizon >= 0) glUniform1f(u_horizon, g_gl_horizon);
             float imp_x, imp_y, imp_z, imp_age;
             int inst_cnt;
             float *inst_local = NULL;
@@ -1626,7 +1718,7 @@ static void *gl_render_thread(void *arg) {
             if (u_sky >= 0) glUniform1f(u_sky, 0.0f);
             if (u_kind >= 0) glUniform1f(u_kind, 0.0f);
             if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
-            if (u_tint >= 0) glUniform3f(u_tint, 0.52f, 0.58f, 0.66f); /* 5.29 brighter steel */
+            if (u_tint >= 0) glUniform3f(u_tint, 0.34f, 0.40f, 0.48f); /* 5.30 steel, not white */
             if (u_imp_on >= 0) glUniform1f(u_imp_on, 1.0f); /* primary mesh only */
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
@@ -1635,7 +1727,7 @@ static void *gl_render_thread(void *arg) {
             for (int pass = 0; pass < 2; pass++) {
               if (pass == 1) { glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE); }
             for (int ii = 0; ii < inst_cnt; ii++) {
-                { float _t9 = inst_local[ii * 8 + 4]; if ((pass == 0 && _t9 > 8.5f) || (pass == 1 && _t9 <= 8.5f)) continue; }
+                { float _t9 = inst_local[ii * 8 + 4]; int _cloud = (_t9 > 8.5f && _t9 < 9.5f); if ((pass == 0 && _cloud) || (pass == 1 && !_cloud)) continue; } /* 5.30 */
                 float ix = inst_local[ii * 8 + 0];
                 float iy = inst_local[ii * 8 + 1];
                 float iz = inst_local[ii * 8 + 2];
@@ -1661,9 +1753,10 @@ static void *gl_render_thread(void *arg) {
                     else if (tint < 6.5f) glUniform3f(u_tint, 1.00f, 0.62f, 0.08f);
                     else if (tint < 7.5f) glUniform3f(u_tint, 0.25f, 0.75f, 1.00f);
                     else if (tint < 8.5f) glUniform3f(u_tint, 0.30f, 0.48f, 0.34f);
-                    else glUniform3f(u_tint, 0.62f, 0.66f, 0.72f); /* 9 cloud */
+                    else if (tint < 9.5f) glUniform3f(u_tint, 0.62f, 0.66f, 0.72f); /* 9 cloud */
+                    else glUniform3f(u_tint, 0.30f, 0.48f, 0.34f); /* 10 planet */
                 }
-                { int kind_i = tint > 8.5f ? 3 : tint > 7.5f ? 1 : /* 5.29 cloud kind3 alpha */
+                { int kind_i = tint > 9.5f ? 4 : tint > 8.5f ? 3 : tint > 7.5f && tint < 8.5f ? 1 : /* 5.30 planet4/cloud3/terrain1 */
                     ((tint > 2.5f && tint < 4.5f) || (tint > 6.5f && tint < 7.5f)) ? 2 : 0;
                   if (u_kind >= 0 && kind_i != last_kind) {
                       last_kind = kind_i; glUniform1f(u_kind, (float)kind_i); } }
@@ -1836,7 +1929,7 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
 JNIEXPORT void JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
     JNIEnv *env, jobject thiz, jfloat r, jfloat g, jfloat b,
-    jfloat gr, jfloat gg, jfloat gb, jfloat fog, jfloat water, jfloat gravity, jfloat aurora
+    jfloat gr, jfloat gg, jfloat gb, jfloat fog, jfloat water, jfloat gravity, jfloat aurora, jfloat depth, jfloat horizon
 ) {
     (void)env; (void)thiz;
     pthread_mutex_lock(&g_gl_state_mutex);
@@ -1848,6 +1941,8 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
     if (isfinite(water)) g_gl_water = water < 0.0f ? 0.0f : (water > 1.0f ? 1.0f : water);
     if (isfinite(gravity)) g_gl_gravity = gravity < 0.2f ? 0.2f : (gravity > 3.0f ? 3.0f : gravity);
     if (isfinite(aurora)) g_gl_aurora = aurora < 0.0f ? 0.0f : (aurora > 1.0f ? 1.0f : aurora);
+    if (isfinite(depth)) g_gl_depth = depth < 0.0f ? 0.0f : (depth > 1.0f ? 1.0f : depth);
+    if (isfinite(horizon)) g_gl_horizon = horizon < 0.05f ? 0.05f : (horizon > 0.95f ? 0.95f : horizon);
     pthread_mutex_unlock(&g_gl_state_mutex);
 }
 

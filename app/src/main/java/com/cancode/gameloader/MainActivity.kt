@@ -164,7 +164,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeDeformGlMesh(cx: Float, cy: Float, cz: Float, radius: Float, depth: Float): Boolean
     private external fun nativeSetGlInstances(data: FloatArray?): Boolean
     private external fun nativeSetGlTargetFps(fps: Int)
-    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float, gr: Float, gg: Float, gb: Float, fog: Float, water: Float, gravity: Float, aurora: Float)
+    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float, gr: Float, gg: Float, gb: Float, fog: Float, water: Float, gravity: Float, aurora: Float, depth: Float, horizon: Float)
     private external fun nativeSetGlTexture(px: ByteArray, w: Int, h: Int): Boolean
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
@@ -759,7 +759,9 @@ class MainActivity : AppCompatActivity() {
                             bridgeFiniteF(obj.optDouble("fog", 0.016), 0.016f, 0f, 0.2f),
                             bridgeFiniteF(obj.optDouble("water", 0.0), 0f, 0f, 1f),
                             bridgeFiniteF(obj.optDouble("gravity", 1.0), 1f, 0.2f, 3f),
-                            bridgeFiniteF(obj.optDouble("aurora", 0.0), 0f, 0f, 1f))
+                            bridgeFiniteF(obj.optDouble("aurora", 0.0), 0f, 0f, 1f),
+                            bridgeFiniteF(obj.optDouble("depth", 0.0), 0f, 0f, 1f), // 5.30
+                            bridgeFiniteF(obj.optDouble("horizon", 0.52), 0.52f, 0.05f, 0.95f))
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "lua" || obj.optString("action") == "c_file" || obj.optString("action") == "lua_file") {
                         // lua_file/c_file: execute a cartridge-contained source file
