@@ -774,6 +774,20 @@ static void *gl_render_thread(void *arg) {
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
     glBindVertexArray(0);
+    /* Dedicated fullscreen sky triangle (was reusing ship indices: diagonal split). */
+    GLuint sky_vao = 0, sky_vbo = 0;
+    {
+        float sky_verts[] = {-1,-1,0, 0,0,1,  3,-1,0, 0,0,1,  -1,3,0, 0,0,1};
+        glGenVertexArrays(1, &sky_vao); glGenBuffers(1, &sky_vbo);
+        glBindVertexArray(sky_vao);
+        glBindBuffer(GL_ARRAY_BUFFER, sky_vbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(sky_verts), sky_verts, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
+        glBindVertexArray(0);
+    }
 
     GLsizei active_idx_count = 36;
     GLuint prog = link_program(DEFAULT_VERT_GLSL, DEFAULT_FRAG_GLSL);
@@ -893,11 +907,11 @@ static void *gl_render_thread(void *arg) {
             if (u_sky >= 0) glUniform1f(u_sky, 1.0f);
             if (u_atmo >= 0) glUniform3f(u_atmo, g_gl_atmo[0], g_gl_atmo[1], g_gl_atmo[2]);
             {
-                float ident[16] = {2,0,0,0, 0,2,0,0, 0,0,0,0, -1,-1,0,1};
+                float ident[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, ident);
                 glDisable(GL_DEPTH_TEST);
-                glBindVertexArray(vao);
-                glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+                glBindVertexArray(sky_vao);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
                 glEnable(GL_DEPTH_TEST);
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
             }
