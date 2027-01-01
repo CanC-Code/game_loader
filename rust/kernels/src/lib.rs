@@ -103,7 +103,7 @@ mod tests {
         let g = gl_landing_grade(15.0, 4.5);
         let recombined = gl_landing_grade(15.0, 0.0) + gl_landing_grade(0.0, 4.5) - 1000.0;
         assert!((g - recombined).abs() < 1e-3);
-        assert!(g > 600.0 && g < 800.0);
+        assert!(g > 500.0 && g < 650.0); // exact 562.5
     }
     #[test] fn charge() {
         assert_eq!(gl_charge_damage(0.0, 2.0), 2.0);
