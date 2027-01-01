@@ -589,6 +589,7 @@ class MainActivity : AppCompatActivity() {
                         gameHud.hudProgressLabel = bridgeCapText(obj.optString("progressLabel", "TASK"), 24)
                         gameHud.hudText = bridgeCapText(obj.optString("text", ""), 512)
                         gameHud.hudObjective = bridgeCapText(obj.optString("objective", ""), 512)
+                        gameHud.hudContext = bridgeCapText(obj.optString("context", ""), 24) // 5.29
                         gameHud.panelTitle = bridgeCapText(obj.optString("panelTitle", ""), 512)
                         gameHud.panelLines = bridgeCapText(obj.optString("panel", ""), 4096)
                         gameHud.retX = bridgeFiniteF(obj.optDouble("retX", -1.0), -1f, -1f, 2f)

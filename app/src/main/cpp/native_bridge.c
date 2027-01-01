@@ -1081,7 +1081,10 @@ static const char *DEFAULT_FRAG_GLSL =
     "    float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);\n"
     "    vec3 base = u_tint;\n"
     "    vec3 col;\n"
-    "    if (u_kind > 1.5) { col = base * 1.75; }\n"
+    "    if (u_kind > 2.5) { float cn = vnoise(v_pos.xz * 3.0 + v_pos.y * 2.0); "
+        "col = mix(vec3(0.42,0.46,0.54), vec3(0.96,0.95,0.92), clamp(0.35 + 0.65 * n.y + 0.35 * cn, 0.0, 1.0)); "
+        "fragColor = vec4(col, 0.42); return; }\n"
+    "    else if (u_kind > 1.5) { col = base * 1.75; }\n"
     "    else if (u_kind > 0.5) {\n"
     "        float hn = clamp((v_pos.y + 4.1) / 2.9, 0.0, 1.0);\n"
     "        float nz = vnoise(v_pos.xz * 1.9) * 0.55 + vnoise(v_pos.xz * 5.3) * 0.30 + vnoise(v_pos.xz * 13.0) * 0.15;\n"
@@ -1097,7 +1100,7 @@ static const char *DEFAULT_FRAG_GLSL =
     "        float detail = vnoise(v_world.xz * 6.0) * 0.5 + vnoise(v_world.xz * 18.0) * 0.5;\n"
     "        vec2 tuv = v_uv.x >= 0.0 ? v_uv : v_world.xz * 0.045;\n"
     "        vec3 texc = texture(u_tex, tuv).rgb;\n"
-    "        base = mix(base, texc * (0.45 + 0.85 * nz), u_texOn * 0.62);\n"
+    "        base = mix(base, texc * (0.45 + 0.85 * nz), u_texOn * 0.78);\n"
         "        float wl = 0.34 * u_water;\n"
         "        float wmask = step(0.001, u_water) * (1.0 - smoothstep(wl - 0.015, wl + 0.015, hn));\n"
         "        float ripple = vnoise(v_world.xz * 2.6 + vec2(u_time * 0.35, u_time * 0.22) * sqrt(max(u_gravity, 0.01))) * 0.6"
@@ -1117,7 +1120,7 @@ static const char *DEFAULT_FRAG_GLSL =
     "        if (v_uv.x >= 0.0) { vec2 pg = abs(fract(v_uv * 6.0) - 0.5);\n"
     "            float panel = smoothstep(0.46, 0.50, max(pg.x, pg.y));\n"
     "            base *= 1.0 - panel * 0.16; }\n"
-    "        col = base * (0.16 + 0.30 * hemi + 0.62 * diff) + spec * 0.26\n"
+    "        col = base * (0.24 + 0.30 * hemi + 0.62 * diff) + spec * 0.26\n"
     "            + rim * vec3(0.30, 0.52, 0.72) * 0.42;\n"
     "    }\n"
     "    if (u_impact_on > 0.5 && u_impact_time < 1.2) {\n"
@@ -1623,13 +1626,16 @@ static void *gl_render_thread(void *arg) {
             if (u_sky >= 0) glUniform1f(u_sky, 0.0f);
             if (u_kind >= 0) glUniform1f(u_kind, 0.0f);
             if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
-            if (u_tint >= 0) glUniform3f(u_tint, 0.44f, 0.50f, 0.58f);
+            if (u_tint >= 0) glUniform3f(u_tint, 0.52f, 0.58f, 0.66f); /* 5.29 brighter steel */
             if (u_imp_on >= 0) glUniform1f(u_imp_on, 1.0f); /* primary mesh only */
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             if (u_imp_on >= 0) glUniform1f(u_imp_on, 0.0f);
             int last_tint_bucket = -999, last_kind = -999, bound_slot = 0;
+            for (int pass = 0; pass < 2; pass++) {
+              if (pass == 1) { glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE); }
             for (int ii = 0; ii < inst_cnt; ii++) {
+                { float _t9 = inst_local[ii * 8 + 4]; if ((pass == 0 && _t9 > 8.5f) || (pass == 1 && _t9 <= 8.5f)) continue; }
                 float ix = inst_local[ii * 8 + 0];
                 float iy = inst_local[ii * 8 + 1];
                 float iz = inst_local[ii * 8 + 2];
@@ -1657,7 +1663,7 @@ static void *gl_render_thread(void *arg) {
                     else if (tint < 8.5f) glUniform3f(u_tint, 0.30f, 0.48f, 0.34f);
                     else glUniform3f(u_tint, 0.62f, 0.66f, 0.72f); /* 9 cloud */
                 }
-                { int kind_i = tint > 8.5f ? 2 : tint > 7.5f ? 1 :
+                { int kind_i = tint > 8.5f ? 3 : tint > 7.5f ? 1 : /* 5.29 cloud kind3 alpha */
                     ((tint > 2.5f && tint < 4.5f) || (tint > 6.5f && tint < 7.5f)) ? 2 : 0;
                   if (u_kind >= 0 && kind_i != last_kind) {
                       last_kind = kind_i; glUniform1f(u_kind, (float)kind_i); } }
@@ -1676,6 +1682,8 @@ static void *gl_render_thread(void *arg) {
                     if (bound_slot != 0) { glBindVertexArray(vao); bound_slot = 0; }
                     glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
                 }
+            }
+              if (pass == 1) { glDepthMask(GL_TRUE); glDisable(GL_BLEND); }
             }
             glBindVertexArray(0);
             if (t - cull_log_t >= 5.0f) {
