@@ -386,7 +386,11 @@ class MainActivity : AppCompatActivity() {
                         gameHud.hudShield = obj.optDouble("shield", 1.0).toFloat()
                         gameHud.hudHull = obj.optDouble("hull", 1.0).toFloat()
                         gameHud.hudText = obj.optString("text", "")
-                        if (obj.has("active")) gameHud.active = obj.optBoolean("active", true)
+                        if (obj.has("active")) {
+                            val hudActive = obj.optBoolean("active", true)
+                            gameHud.active = hudActive
+                            if (!hudActive) runOnUiThread { gameHud.visibility = View.GONE }
+                        }
                         runOnUiThread { gameHud.invalidate() }
                         JSONObject().put("ok", true).toString()
                     } else if (obj.optString("action") == "gl_instances") {
@@ -674,6 +678,11 @@ class MainActivity : AppCompatActivity() {
             settings.mediaPlaybackRequiresUserGesture = false
             addJavascriptInterface(PyBridge(), "GameBridge")
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    resetNativeOverlay()
+                }
+
                 // GameBridge exposes Python/Lua/C execution: never hand it to
                 // a remote origin. Local cartridge pages only.
                 override fun shouldOverrideUrlLoading(
@@ -794,16 +803,14 @@ class MainActivity : AppCompatActivity() {
             gameWebView.loadUrl("about:blank")
             webContainer.visibility = View.GONE
             // Reset per-game state so it doesn't leak into the next cartridge.
-            glLoopDesired = false
-            stopNativeGlLoopSafely()
-            nativeSurface.visibility = View.GONE
-            gameWebView.setBackgroundColor(android.graphics.Color.parseColor("#0f1117"))
+            resetNativeOverlay()
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             currentWebDir = ""
             sharedKv.remove("cartridge_scenes")
             sharedKv.remove("cartridge_preflight")
         }
         findViewById<MaterialButton>(R.id.btnReloadWeb).setOnClickListener {
+            resetNativeOverlay()
             gameWebView.reload()
         }
 
@@ -1238,6 +1245,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshList()
+    }
+
+    // Native surface + HUD overlay are gameplay-only state owned by the
+    // running cartridge. Any page/cartridge change must clear them, or a
+    // stale active overlay from the previous session eats menu touches
+    // in the next cartridge (v68 menu lockout).
+    internal fun resetNativeOverlay() {
+        glLoopDesired = false
+        stopNativeGlLoopSafely()
+        if (::gameHud.isInitialized) {
+            gameHud.active = false
+            gameHud.visibility = View.GONE
+        }
+        if (::nativeSurface.isInitialized) nativeSurface.visibility = View.GONE
+        if (::gameWebView.isInitialized) {
+            gameWebView.setBackgroundColor(android.graphics.Color.parseColor("#0f1117"))
+        }
     }
 
     internal fun setMode(editMode: Boolean) {

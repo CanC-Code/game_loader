@@ -21,6 +21,14 @@ class GameHudView @JvmOverloads constructor(
 
     var onInput: ((String) -> Unit)? = null
     @Volatile var active: Boolean = false
+        set(value) {
+            field = value
+            if (!value) {
+                pressed.clear(); btnIds.clear()
+                stickId = -1; aimId = -1
+                stickX = 0f; stickY = 0f; aimX = 0f; aimY = 0f
+            }
+        }
     @Volatile var hudScore: Int = 0
     @Volatile var hudShield: Float = 1f
     @Volatile var hudHull: Float = 1f
