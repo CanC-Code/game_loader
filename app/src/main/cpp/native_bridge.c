@@ -622,16 +622,19 @@ static const char *DEFAULT_FRAG_GLSL =
     "    if (u_kind > 1.5) { col = base * 1.75; }\n"
     "    else if (u_kind > 0.5) {\n"
     "        float hn = clamp((v_pos.y + 4.1) / 2.9, 0.0, 1.0);\n"
-    "        float nz = vnoise(v_pos.xz * 1.9) * 0.62 + vnoise(v_pos.xz * 5.3) * 0.38;\n"
+    "        float nz = vnoise(v_pos.xz * 1.9) * 0.55 + vnoise(v_pos.xz * 5.3) * 0.30 + vnoise(v_pos.xz * 13.0) * 0.15;\n"
+        "        float patch = vnoise(v_pos.xz * 0.55 + 7.3);\n"
     "        vec3 low = u_ground * 0.42;\n"
     "        vec3 mid = u_ground * (0.78 + 0.55 * nz);\n"
     "        vec3 high = mix(u_ground, vec3(0.86,0.89,0.92), 0.62);\n"
     "        base = hn < 0.55 ? mix(low, mid, hn / 0.55) : mix(mid, high, (hn - 0.55) / 0.45);\n"
     "        float rock = smoothstep(0.86, 0.55, n.y);\n"
     "        base = mix(base, vec3(0.34,0.32,0.30) * (0.7 + 0.6 * nz), rock * 0.75);\n"
+        "        base = mix(base, base * vec3(1.25,1.05,0.62), smoothstep(0.58,0.78,patch) * 0.55);\n"
+        "        base = mix(base, base * vec3(0.55,0.85,0.70), smoothstep(0.42,0.22,patch) * 0.45);\n"
     "        col = base * (0.20 + 0.34 * hemi + 0.72 * diff) + spec * 0.06;\n"
     "    } else {\n"
-    "        col = base * (0.17 + 0.31 * hemi + 0.66 * diff) + spec * 0.50\n"
+    "        col = base * (0.24 + 0.38 * hemi + 0.78 * diff) + spec * 0.50\n"
     "            + rim * vec3(0.30, 0.52, 0.72) * 0.85;\n"
     "    }\n"
     "    float dist = length(v_world - u_cam);\n"
@@ -996,7 +999,7 @@ static void *gl_render_thread(void *arg) {
             if (u_sky >= 0) glUniform1f(u_sky, 0.0f);
             if (u_kind >= 0) glUniform1f(u_kind, 0.0f);
             if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
-            if (u_tint >= 0) glUniform3f(u_tint, 0.64f, 0.72f, 0.84f);
+            if (u_tint >= 0) glUniform3f(u_tint, 0.80f, 0.86f, 0.94f);
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             for (int ii = 0; ii < inst_cnt; ii++) {
