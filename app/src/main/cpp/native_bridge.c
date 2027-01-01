@@ -648,9 +648,32 @@ static char *g_gl_frag_src = NULL;
 static volatile int g_gl_shader_dirty = 0;
 
 /* Dynamic GLB mesh upload state (mutex-guarded by g_gl_state_mutex) */
-/* Vertex stride 11: pos(3) + norm(3) + uv(2) + material baseColor(3).
+/* Vertex stride 19 (5.31 skeletal): pos(3) + norm(3) + uv(2) +
+   material baseColor(3) + joints(4) + weights(4).
    uv.x=-1 / col.r=-1 sentinels = absent (cube, sky, terrain colour). */
-#define GL_VERT_STRIDE 11
+#define GL_VERT_STRIDE 19
+#define GL_MAX_BONES 32
+#define GL_MAX_CLIPS 8
+#define GL_MAX_CHANNELS 64
+#define GL_MAX_NODES 128
+typedef struct { int node; int path; int count; int comp; float *times; float *vals; } GlAnimChannel;
+typedef struct { float duration; int nchan; GlAnimChannel chans[GL_MAX_CHANNELS]; } GlAnimClip;
+typedef struct {
+    int has; int bones; int joints[GL_MAX_BONES]; float ibm[GL_MAX_BONES][16];
+    int nodes; int parent[GL_MAX_NODES];
+    float bt[GL_MAX_NODES][3]; float br[GL_MAX_NODES][4]; float bs[GL_MAX_NODES][3];
+    int clips; GlAnimClip clip[GL_MAX_CLIPS];
+    float center[3]; float nsc;
+    int anim_clip; float anim_time; float anim_speed;
+} GlSkin;
+static GlSkin g_skin[GL_MAX_SLOTS];
+static void gl_skin_free(GlSkin *sk) {
+    for (int c = 0; c < GL_MAX_CLIPS; c++)
+        for (int h = 0; h < GL_MAX_CHANNELS; h++) {
+            free(sk->clip[c].chans[h].times); free(sk->clip[c].chans[h].vals);
+        }
+    memset(sk, 0, sizeof(*sk)); sk->anim_speed = 1.0f; sk->nsc = 1.0f;
+}
 static float *g_gl_mesh_verts = NULL;
 static size_t g_gl_mesh_vert_count = 0;
 static uint16_t *g_gl_mesh_idx = NULL;
@@ -817,7 +840,141 @@ static int glb_buffer_view(const char *json, int bv_i, int *off, int *stride) {
     return 1;
 }
 
-/* Parse a GLB JSON+BIN pair into merged stride-11 vertices + uint16
+
+/* 5.31 skeletal helpers */
+static int glb_find_str(const char *s, const char *e, const char *key, char *out, int cap) {
+    size_t klen = strlen(key);
+    for (const char *p = s; p + klen + 2 < e; p++) {
+        if (*p == '"' && strncmp(p + 1, key, klen) == 0 && p[klen + 1] == '"') {
+            p += klen + 2;
+            while (p < e && (*p == ' ' || *p == '\t' || *p == ':')) p++;
+            if (p >= e || *p != '"') return 0;
+            p++; int n = 0;
+            while (p < e && *p != '"' && n < cap - 1) out[n++] = *p++;
+            out[n] = 0; return 1;
+        }
+    }
+    return 0;
+}
+static float *glb_read_floats(const char *json, const uint8_t *bin, uint32_t bin_len,
+                              int acc_i, int comp_want, int *out_cnt) {
+    *out_cnt = 0;
+    int bv, cnt, aoff, comp;
+    if (!glb_accessor(json, acc_i, &bv, &cnt, &aoff, &comp)) return NULL;
+    if (comp != 5126 || cnt <= 0 || cnt > 100000) return NULL;
+    int bvoff, stride;
+    if (!glb_buffer_view(json, bv, &bvoff, &stride)) return NULL;
+    int elem = comp_want * 4;
+    if (!stride) stride = elem;
+    if (bvoff < 0 || aoff < 0) return NULL;
+    int off = bvoff + aoff;
+    if (off < 0 || !glb_range_ok(off, cnt, stride, elem, bin_len)) return NULL;
+    float *out = (float *)malloc((size_t)cnt * comp_want * sizeof(float));
+    if (!out) return NULL;
+    for (int i = 0; i < cnt; i++)
+        for (int k = 0; k < comp_want; k++) {
+            float v; memcpy(&v, bin + off + (size_t)i * stride + k * 4, 4);
+            out[i * comp_want + k] = glb_finite_or(v, 0.0f);
+        }
+    *out_cnt = cnt; return out;
+}
+/* Parse nodes TRS/hierarchy, first skin (joints+IBM), animation clips
+   (TRS channels). Any failure leaves has=0: mesh renders static. */
+static void glb_parse_skin(const char *json, const uint8_t *bin, uint32_t bin_len, GlSkin *sk) {
+    memset(sk, 0, sizeof(*sk)); sk->anim_speed = 1.0f; sk->nsc = 1.0f;
+    for (int i = 0; i < GL_MAX_NODES; i++) {
+        sk->parent[i] = -1; sk->br[i][3] = 1.0f;
+        sk->bs[i][0] = sk->bs[i][1] = sk->bs[i][2] = 1.0f;
+    }
+    int nn = 0;
+    for (int i = 0; i < GL_MAX_NODES; i++) {
+        const char *ns, *ne;
+        if (!glb_array_obj(json, "nodes", i, &ns, &ne)) break;
+        nn = i + 1;
+        glb_parse_floats(ns, ne, "translation", sk->bt[i], 3);
+        glb_parse_floats(ns, ne, "rotation", sk->br[i], 4);
+        glb_parse_floats(ns, ne, "scale", sk->bs[i], 3);
+        float ch[GL_MAX_NODES];
+        int got = glb_parse_floats(ns, ne, "children", ch, GL_MAX_NODES);
+        for (int k = 0; k < got; k++) {
+            int c = (int)ch[k];
+            if (c >= 0 && c < GL_MAX_NODES && c != i) sk->parent[c] = i;
+        }
+    }
+    sk->nodes = nn;
+    const char *ss, *se;
+    if (!glb_array_obj(json, "skins", 0, &ss, &se)) return;
+    float jf[GL_MAX_BONES * 2];
+    int got = glb_parse_floats(ss, se, "joints", jf, GL_MAX_BONES * 2);
+    if (got <= 0) return;
+    sk->bones = got > GL_MAX_BONES ? GL_MAX_BONES : got;
+    for (int i = 0; i < sk->bones; i++) {
+        int j = (int)jf[i];
+        sk->joints[i] = (j >= 0 && j < GL_MAX_NODES) ? j : 0;
+        for (int k = 0; k < 16; k++) sk->ibm[i][k] = (k % 5 == 0) ? 1.0f : 0.0f;
+    }
+    int ibm_acc = -1;
+    if (glb_find_int(ss, se, "inverseBindMatrices", &ibm_acc) && ibm_acc >= 0) {
+        int cnt = 0;
+        float *m = glb_read_floats(json, bin, bin_len, ibm_acc, 16, &cnt);
+        if (m) {
+            int n = cnt < sk->bones ? cnt : sk->bones;
+            for (int i = 0; i < n; i++) memcpy(sk->ibm[i], m + i * 16, 64);
+            free(m);
+        }
+    }
+    sk->has = 1;
+    for (int ci = 0; ci < GL_MAX_CLIPS; ci++) {
+        const char *as, *ae;
+        if (!glb_array_obj(json, "animations", ci, &as, &ae)) break;
+        GlAnimClip *clip = &sk->clip[ci];
+        /* samplers first (input/output accessor pairs) */
+        int samp_in[GL_MAX_CHANNELS], samp_out[GL_MAX_CHANNELS], nsamp = 0;
+        for (int si = 0; si < GL_MAX_CHANNELS; si++) {
+            const char *ps, *pe;
+            if (!glb_slice_array_obj(as, ae, "samplers", si, &ps, &pe)) break;
+            samp_in[si] = samp_out[si] = -1;
+            glb_find_int(ps, pe, "input", &samp_in[si]);
+            glb_find_int(ps, pe, "output", &samp_out[si]);
+            nsamp = si + 1;
+        }
+        for (int hi = 0; hi < GL_MAX_CHANNELS; hi++) {
+            const char *cs, *ce;
+            if (!glb_slice_array_obj(as, ae, "channels", hi, &cs, &ce)) break;
+            int samp = -1;
+            if (!glb_find_int(cs, ce, "sampler", &samp) || samp < 0 || samp >= nsamp) continue;
+            const char *ts, *te;
+            if (!glb_slice_array_obj(cs, ce, "target", 0, &ts, &te)) {
+                /* target is an object, not array: search raw */
+                ts = cs; te = ce;
+            }
+            int node = -1; char path[16] = {0};
+            /* node/path live inside "target":{...} within channel slice */
+            const char *tp = strstr(cs, "\"target\"");
+            if (tp && tp < ce) { ts = tp; te = ce; }
+            glb_find_int(ts, te, "node", &node);
+            glb_find_str(ts, te, "path", path, sizeof(path));
+            int pth = !strcmp(path, "translation") ? 0 : !strcmp(path, "rotation") ? 1 :
+                      !strcmp(path, "scale") ? 2 : -1;
+            if (node < 0 || node >= GL_MAX_NODES || pth < 0) continue;
+            if (samp_in[samp] < 0 || samp_out[samp] < 0) continue;
+            int tcnt = 0, vcnt = 0, comp = pth == 1 ? 4 : 3;
+            float *times = glb_read_floats(json, bin, bin_len, samp_in[samp], 1, &tcnt);
+            float *vals = glb_read_floats(json, bin, bin_len, samp_out[samp], comp, &vcnt);
+            if (!times || !vals || tcnt <= 0 || vcnt < tcnt) { free(times); free(vals); continue; }
+            if (clip->nchan >= GL_MAX_CHANNELS) { free(times); free(vals); break; }
+            GlAnimChannel *ch = &clip->chans[clip->nchan++];
+            ch->node = node; ch->path = pth; ch->count = tcnt; ch->comp = comp;
+            ch->times = times; ch->vals = vals;
+            if (times[tcnt - 1] > clip->duration) clip->duration = times[tcnt - 1];
+        }
+        if (clip->nchan > 0) sk->clips = ci + 1;
+    }
+    __android_log_print(ANDROID_LOG_INFO, "GameLoaderGL",
+        "skin parsed: bones=%d clips=%d nodes=%d", sk->bones, sk->clips, sk->nodes);
+}
+
+/* Parse a GLB JSON+BIN pair into merged stride-19 vertices + uint16
    indices. v84 hardening/expansion over the original loader:
    - EVERY primitive of every mesh (was: first primitive only, so a
      multi-material editor export silently lost geometry)
@@ -834,7 +991,8 @@ static int glb_buffer_view(const char *json, int bv_i, int *off, int *stride) {
    A bad primitive is skipped; the mesh fails only if nothing parses. */
 static int glb_parse_mesh(const char *json, const uint8_t *bin, uint32_t bin_len,
                           float **out_verts, size_t *out_vcount,
-                          uint16_t **out_idx, size_t *out_icount) {
+                          uint16_t **out_idx, size_t *out_icount, GlSkin *out_skin) {
+    if (out_skin) glb_parse_skin(json, bin, bin_len, out_skin);
     *out_verts = NULL; *out_vcount = 0; *out_idx = NULL; *out_icount = 0;
     if (!json || !bin || bin_len == 0) return 0;
     float *verts = NULL; uint16_t *indices = NULL;
@@ -844,6 +1002,8 @@ static int glb_parse_mesh(const char *json, const uint8_t *bin, uint32_t bin_len
         if (!glb_array_obj(json, "nodes", node_i, &ns, &ne)) break;
         int mesh_i = -1;
         if (!glb_find_int(ns, ne, "mesh", &mesh_i)) continue;
+        int node_skin = -1; glb_find_int(ns, ne, "skin", &node_skin);
+        int skinned = out_skin && out_skin->has && node_skin >= 0;
         float m[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         float raw_m[16];
         if (glb_parse_floats(ns, ne, "matrix", raw_m, 16) == 16)
@@ -858,9 +1018,12 @@ static int glb_parse_mesh(const char *json, const uint8_t *bin, uint32_t bin_len
                 else break;
             }
             int pos_acc = -1, idx_acc = -1, uv_acc = -1, mat_i = -1;
+            int jnt_acc = -1, wgt_acc = -1;
             if (!glb_find_int(ps, pe, "POSITION", &pos_acc)) continue;
             if (!glb_find_int(ps, pe, "indices", &idx_acc)) continue;
             glb_find_int(ps, pe, "TEXCOORD_0", &uv_acc);
+            glb_find_int(ps, pe, "JOINTS_0", &jnt_acc);
+            glb_find_int(ps, pe, "WEIGHTS_0", &wgt_acc);
             glb_find_int(ps, pe, "material", &mat_i);
             float mat_col[3] = {-1.0f, -1.0f, -1.0f};
             if (mat_i >= 0) {
@@ -908,6 +1071,29 @@ static int glb_parse_mesh(const char *json, const uint8_t *bin, uint32_t bin_len
                 }
                 if (uv_off < 0) uv_cnt = 0;
             }
+            int jnt_off = -1, jnt_stride = 4, jnt_comp = 0, wgt_off = -1, wgt_stride = 16, wgt_comp = 0;
+            if (skinned && jnt_acc >= 0 && wgt_acc >= 0) {
+                int bv, cnt, aoff, bvoff, bvstride;
+                if (glb_accessor(json, jnt_acc, &bv, &cnt, &aoff, &jnt_comp) &&
+                    (jnt_comp == 5121 || jnt_comp == 5123) && cnt > 0 &&
+                    glb_buffer_view(json, bv, &bvoff, &bvstride) && bvoff >= 0 && aoff >= 0) {
+                    int elem = jnt_comp == 5121 ? 4 : 8;
+                    if (bvstride) jnt_stride = bvstride; else jnt_stride = elem;
+                    int cand = bvoff + aoff;
+                    if (cand >= 0 && glb_range_ok(cand, cnt < pos_cnt ? cnt : pos_cnt, jnt_stride, elem, bin_len))
+                        jnt_off = cand;
+                }
+                if (glb_accessor(json, wgt_acc, &bv, &cnt, &aoff, &wgt_comp) &&
+                    (wgt_comp == 5126 || wgt_comp == 5121 || wgt_comp == 5123) && cnt > 0 &&
+                    glb_buffer_view(json, bv, &bvoff, &bvstride) && bvoff >= 0 && aoff >= 0) {
+                    int elem = wgt_comp == 5126 ? 16 : wgt_comp == 5121 ? 4 : 8;
+                    if (bvstride) wgt_stride = bvstride; else wgt_stride = elem;
+                    int cand = bvoff + aoff;
+                    if (cand >= 0 && glb_range_ok(cand, cnt < pos_cnt ? cnt : pos_cnt, wgt_stride, elem, bin_len))
+                        wgt_off = cand;
+                }
+                if (jnt_off < 0 || wgt_off < 0) { jnt_off = wgt_off = -1; }
+            }
             if (vcount + (size_t)pos_cnt > vcap) {
                 size_t ncap = (vcount + (size_t)pos_cnt) * 2 + 64;
                 float *nv = (float *)realloc(verts, ncap * GL_VERT_STRIDE * sizeof(float));
@@ -927,9 +1113,12 @@ static int glb_parse_mesh(const char *json, const uint8_t *bin, uint32_t bin_len
                 float x = glb_finite_or(xyz[0], 0), y = glb_finite_or(xyz[1], 0),
                       z = glb_finite_or(xyz[2], 0);
                 float *v = verts + (vcount + (size_t)i) * GL_VERT_STRIDE;
-                v[0] = glb_finite_or(m[0]*x + m[4]*y + m[8]*z + m[12], 0);
-                v[1] = glb_finite_or(m[1]*x + m[5]*y + m[9]*z + m[13], 0);
-                v[2] = glb_finite_or(m[2]*x + m[6]*y + m[10]*z + m[14], 0);
+                if (jnt_off >= 0) { v[0] = x; v[1] = y; v[2] = z; } /* skinned: bind space */
+                else {
+                    v[0] = glb_finite_or(m[0]*x + m[4]*y + m[8]*z + m[12], 0);
+                    v[1] = glb_finite_or(m[1]*x + m[5]*y + m[9]*z + m[13], 0);
+                    v[2] = glb_finite_or(m[2]*x + m[6]*y + m[10]*z + m[14], 0);
+                }
                 v[3] = v[4] = v[5] = 0;
                 if (uv_off >= 0 && i < uv_cnt) {
                     float uv[2];
@@ -938,6 +1127,25 @@ static int glb_parse_mesh(const char *json, const uint8_t *bin, uint32_t bin_len
                     v[7] = glb_finite_or(uv[1], -1.0f);
                 } else { v[6] = -1.0f; v[7] = -1.0f; }
                 v[8] = mat_col[0]; v[9] = mat_col[1]; v[10] = mat_col[2];
+                v[11] = v[12] = v[13] = v[14] = 0.0f;
+                v[15] = 1.0f; v[16] = v[17] = v[18] = 0.0f;
+                if (jnt_off >= 0) {
+                    const uint8_t *jp = bin + jnt_off + (size_t)i * (size_t)jnt_stride;
+                    const uint8_t *wp = bin + wgt_off + (size_t)i * (size_t)wgt_stride;
+                    float wsum = 0.0f;
+                    for (int k = 0; k < 4; k++) {
+                        int j = jnt_comp == 5121 ? jp[k] : (jp[k*2] | (jp[k*2+1] << 8));
+                        if (j >= GL_MAX_BONES) j = 0;
+                        float w;
+                        if (wgt_comp == 5126) { memcpy(&w, wp + k * 4, 4); w = glb_finite_or(w, 0.0f); }
+                        else if (wgt_comp == 5121) w = wp[k] / 255.0f;
+                        else w = (wp[k*2] | (wp[k*2+1] << 8)) / 65535.0f;
+                        if (w < 0.0f) w = 0.0f;
+                        v[11 + k] = (float)j; v[15 + k] = w; wsum += w;
+                    }
+                    if (wsum > 1e-6f) { for (int k = 0; k < 4; k++) v[15 + k] /= wsum; }
+                    else { v[15] = 1.0f; v[16] = v[17] = v[18] = 0.0f; }
+                }
             }
             vcount += (size_t)pos_cnt;
             for (int i = 0; i + 2 < idx_cnt; i += 3) {
@@ -968,6 +1176,10 @@ static int glb_parse_mesh(const char *json, const uint8_t *bin, uint32_t bin_len
         float c = verts[i*GL_VERT_STRIDE+a]; if (c < mn[a]) mn[a] = c; if (c > mx[a]) mx[a] = c; }
     float ext = 0; for (int a = 0; a < 3; a++) if (mx[a]-mn[a] > ext) ext = mx[a]-mn[a];
     float nsc = ext > 0 ? 2.0f / ext : 1.0f;
+    if (out_skin && out_skin->has) {
+        for (int a = 0; a < 3; a++) out_skin->center[a] = (mn[a] + mx[a]) * 0.5f;
+        out_skin->nsc = nsc;
+    }
     for (size_t i = 0; i < vcount; i++) for (int a = 0; a < 3; a++)
         verts[i*GL_VERT_STRIDE+a] = (verts[i*GL_VERT_STRIDE+a] - (mn[a]+mx[a])*0.5f) * nsc;
     for (size_t i = 0; i + 2 < icount; i += 3) {
@@ -991,6 +1203,10 @@ static const char *DEFAULT_VERT_GLSL =
     "layout(location = 1) in vec3 a_norm;\n"
     "layout(location = 2) in vec2 a_uv;\n"
     "layout(location = 3) in vec3 a_col;\n"
+    "layout(location = 4) in vec4 a_joints;\n"
+    "layout(location = 5) in vec4 a_weights;\n"
+    "uniform mat4 u_bones[32];\n"
+    "uniform float u_skinOn;\n"
     "uniform mat4 u_mvp;\n"
     "uniform mat4 u_model;\n"
     "uniform float u_time;\n"
@@ -1003,10 +1219,19 @@ static const char *DEFAULT_VERT_GLSL =
     "out vec2 v_uv;\n"
     "out vec3 v_col;\n"
     "void main() {\n"
-    "    v_norm = normalize(mat3(u_model) * a_norm);\n" /* 5.30 world normals */
+    "    vec3 skP = a_pos; vec3 skN = a_norm;\n"
+    "    if (u_skinOn > 0.5) {\n"
+    "        mat4 skinM = a_weights.x * u_bones[int(a_joints.x + 0.5)]\n"
+    "                   + a_weights.y * u_bones[int(a_joints.y + 0.5)]\n"
+    "                   + a_weights.z * u_bones[int(a_joints.z + 0.5)]\n"
+    "                   + a_weights.w * u_bones[int(a_joints.w + 0.5)];\n"
+    "        skP = (skinM * vec4(a_pos, 1.0)).xyz;\n"
+    "        skN = mat3(skinM) * a_norm;\n"
+    "    }\n"
+    "    v_norm = normalize(mat3(u_model) * skN);\n" /* 5.30 world normals */
     "    v_uv = a_uv;\n"
     "    v_col = a_col;\n"
-    "    vec3 impP = a_pos;\n"
+    "    vec3 impP = skP;\n"
     "    if (u_impact_on > 0.5 && u_impact_time < 1.2) {\n"
     "        float impD = distance(a_pos, u_impact_pos);\n"
     "        float impQ = (impD - u_impact_time * 2.2) * 3.0;\n"
@@ -1300,6 +1525,115 @@ static int gl_sphere_visible(const float *vp, float x, float y, float z, float r
 }
 
 
+
+/* 5.31 skeletal animation sampling: bind TRS overridden by clip
+   channels (linear lerp / quaternion slerp), hierarchy world matrices,
+   bone = N * jointWorld * IBM * N^-1 (N = loader normalization), so
+   skinned vertices live in the same normalized space as static ones. */
+static void quat_slerp(float *o, const float *a, const float *b, float t) {
+    float d = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3];
+    float bb[4]; for (int k = 0; k < 4; k++) bb[k] = b[k];
+    if (d < 0) { d = -d; for (int k = 0; k < 4; k++) bb[k] = -bb[k]; }
+    if (d > 0.9995f) {
+        for (int k = 0; k < 4; k++) o[k] = a[k] + (bb[k] - a[k]) * t;
+    } else {
+        float th = acosf(d > 1.0f ? 1.0f : d), sn = sinf(th);
+        float wa = sinf((1.0f - t) * th) / sn, wb = sinf(t * th) / sn;
+        for (int k = 0; k < 4; k++) o[k] = wa * a[k] + wb * bb[k];
+    }
+    float l = sqrtf(o[0]*o[0] + o[1]*o[1] + o[2]*o[2] + o[3]*o[3]);
+    if (l < 1e-6f) { o[0] = o[1] = o[2] = 0; o[3] = 1; }
+    else for (int k = 0; k < 4; k++) o[k] /= l;
+}
+static void trs_matrix(float *m, const float *t, const float *q, const float *sc) {
+    float x = q[0], y = q[1], z = q[2], w = q[3];
+    float l = sqrtf(x*x + y*y + z*z + w*w);
+    if (l < 1e-6f) { x = y = z = 0; w = 1; } else { x/=l; y/=l; z/=l; w/=l; }
+    m[0] = (1 - 2*(y*y + z*z)) * sc[0]; m[1] = 2*(x*y + z*w) * sc[0];
+    m[2] = 2*(x*z - y*w) * sc[0];       m[3] = 0;
+    m[4] = 2*(x*y - z*w) * sc[1];       m[5] = (1 - 2*(x*x + z*z)) * sc[1];
+    m[6] = 2*(y*z + x*w) * sc[1];       m[7] = 0;
+    m[8] = 2*(x*z + y*w) * sc[2];       m[9] = 2*(y*z - x*w) * sc[2];
+    m[10] = (1 - 2*(x*x + y*y)) * sc[2]; m[11] = 0;
+    m[12] = t[0]; m[13] = t[1]; m[14] = t[2]; m[15] = 1;
+}
+static void skin_bone_matrices(GlSkin *sk, float *out /* GL_MAX_BONES*16 */) {
+    static float lt[GL_MAX_NODES][3], lr[GL_MAX_NODES][4], ls[GL_MAX_NODES][3];
+    static float world[GL_MAX_NODES][16];
+    static int done[GL_MAX_NODES];
+    int nn = sk->nodes > 0 ? sk->nodes : 1;
+    for (int i = 0; i < nn; i++) {
+        memcpy(lt[i], sk->bt[i], 12); memcpy(lr[i], sk->br[i], 16); memcpy(ls[i], sk->bs[i], 12);
+        done[i] = 0;
+    }
+    if (sk->clips > 0) {
+        int ci = sk->anim_clip;
+        if (ci < 0 || ci >= sk->clips) ci = 0;
+        GlAnimClip *clip = &sk->clip[ci];
+        float dur = clip->duration > 0.001f ? clip->duration : 1.0f;
+        float time = fmodf(sk->anim_time, dur);
+        if (time < 0) time += dur;
+        for (int h = 0; h < clip->nchan; h++) {
+            GlAnimChannel *ch = &clip->chans[h];
+            if (ch->count <= 0 || ch->node >= nn) continue;
+            int k = 0;
+            while (k + 1 < ch->count && ch->times[k + 1] < time) k++;
+            int k2 = k + 1 < ch->count ? k + 1 : k;
+            float span = ch->times[k2] - ch->times[k];
+            float f = span > 1e-6f ? (time - ch->times[k]) / span : 0.0f;
+            if (f < 0) f = 0; if (f > 1) f = 1;
+            const float *va = ch->vals + (size_t)k * ch->comp;
+            const float *vb = ch->vals + (size_t)k2 * ch->comp;
+            if (ch->path == 0) for (int a = 0; a < 3; a++) lt[ch->node][a] = va[a] + (vb[a] - va[a]) * f;
+            else if (ch->path == 2) for (int a = 0; a < 3; a++) ls[ch->node][a] = va[a] + (vb[a] - va[a]) * f;
+            else quat_slerp(lr[ch->node], va, vb, f);
+        }
+    }
+    for (int pass = 0; pass < GL_MAX_NODES; pass++) {
+        int progressed = 0;
+        for (int i = 0; i < nn; i++) {
+            if (done[i]) continue;
+            int par = sk->parent[i];
+            if (par >= 0 && par < nn && !done[par]) continue;
+            float local[16];
+            trs_matrix(local, lt[i], lr[i], ls[i]);
+            if (par >= 0 && par < nn) mat4_mul(world[i], world[par], local);
+            else memcpy(world[i], local, 64);
+            done[i] = 1; progressed = 1;
+        }
+        if (!progressed) break;
+    }
+    float nmat[16], ninv[16];
+    mat4_identity(nmat); mat4_identity(ninv);
+    float nsc = sk->nsc > 1e-6f ? sk->nsc : 1.0f;
+    nmat[0] = nmat[5] = nmat[10] = nsc;
+    nmat[12] = -sk->center[0] * nsc; nmat[13] = -sk->center[1] * nsc; nmat[14] = -sk->center[2] * nsc;
+    ninv[0] = ninv[5] = ninv[10] = 1.0f / nsc;
+    ninv[12] = sk->center[0]; ninv[13] = sk->center[1]; ninv[14] = sk->center[2];
+    for (int b = 0; b < GL_MAX_BONES; b++) {
+        float *o = out + b * 16;
+        if (b >= sk->bones) { mat4_identity(o); continue; }
+        int jn = sk->joints[b];
+        float tmp[16], tmp2[16];
+        if (jn >= 0 && jn < nn && done[jn]) mat4_mul(tmp, world[jn], sk->ibm[b]);
+        else memcpy(tmp, sk->ibm[b], 64);
+        mat4_mul(tmp2, nmat, tmp);
+        mat4_mul(o, tmp2, ninv);
+    }
+}
+static void upload_skin(int slot, GLint u_bones, GLint u_skinOn) {
+    if (u_skinOn < 0) return;
+    if (slot < 0 || slot >= GL_MAX_SLOTS || !g_skin[slot].has || g_skin[slot].bones <= 0) {
+        glUniform1f(u_skinOn, 0.0f); return;
+    }
+    float bones[GL_MAX_BONES * 16];
+    pthread_mutex_lock(&g_gl_state_mutex);
+    skin_bone_matrices(&g_skin[slot], bones);
+    pthread_mutex_unlock(&g_gl_state_mutex);
+    if (u_bones >= 0) glUniformMatrix4fv(u_bones, GL_MAX_BONES, GL_FALSE, bones);
+    glUniform1f(u_skinOn, 1.0f);
+}
+
 /* 5.30 procedural primitive slots: 10 planet sphere, 11 cloud puffs,
    12 rock, 13 tree cone, 14 pad disc. Generated once into slot table;
    cartridges instance them like GLB slots. No ship hulls borrowed. */
@@ -1308,6 +1642,7 @@ static void prim_push(float **v, size_t *n, size_t *cap, uint16_t **ix, size_t *
     if (*n >= *cap) { *cap = *cap ? *cap*2 : 1024; *v = (float*)realloc(*v, *cap*GL_VERT_STRIDE*sizeof(float)); }
     float *d = *v + (*n)*GL_VERT_STRIDE;
     d[0]=x; d[1]=y; d[2]=z; d[3]=nx; d[4]=ny; d[5]=nz; d[6]=-1; d[7]=-1; d[8]=-1; d[9]=-1; d[10]=-1;
+    d[11]=d[12]=d[13]=d[14]=0; d[15]=1; d[16]=d[17]=d[18]=0;
     (*n)++;
     (void)ix; (void)in; (void)icap;
 }
@@ -1430,32 +1765,32 @@ static void *gl_render_thread(void *arg) {
         return NULL;
     }
 
-    /* Build indexed 3D cube VAO/VBO/IBO (stride 11, uv/col sentinel) */
+    /* Build indexed 3D cube VAO/VBO/IBO (stride 19, uv/col sentinel) */
     const float cube_verts[] = {
-        -1, -1, 1, 0, 0, 1, -1, -1, -1, -1, -1,
-        1, -1, 1, 0, 0, 1, -1, -1, -1, -1, -1,
-        1, 1, 1, 0, 0, 1, -1, -1, -1, -1, -1,
-        -1, 1, 1, 0, 0, 1, -1, -1, -1, -1, -1,
-        1, -1, -1, 0, 0, -1, -1, -1, -1, -1, -1,
-        -1, -1, -1, 0, 0, -1, -1, -1, -1, -1, -1,
-        -1, 1, -1, 0, 0, -1, -1, -1, -1, -1, -1,
-        1, 1, -1, 0, 0, -1, -1, -1, -1, -1, -1,
-        1, -1, 1, 1, 0, 0, -1, -1, -1, -1, -1,
-        1, -1, -1, 1, 0, 0, -1, -1, -1, -1, -1,
-        1, 1, -1, 1, 0, 0, -1, -1, -1, -1, -1,
-        1, 1, 1, 1, 0, 0, -1, -1, -1, -1, -1,
-        -1, -1, -1, -1, 0, 0, -1, -1, -1, -1, -1,
-        -1, -1, 1, -1, 0, 0, -1, -1, -1, -1, -1,
-        -1, 1, 1, -1, 0, 0, -1, -1, -1, -1, -1,
-        -1, 1, -1, -1, 0, 0, -1, -1, -1, -1, -1,
-        -1, 1, 1, 0, 1, 0, -1, -1, -1, -1, -1,
-        1, 1, 1, 0, 1, 0, -1, -1, -1, -1, -1,
-        1, 1, -1, 0, 1, 0, -1, -1, -1, -1, -1,
-        -1, 1, -1, 0, 1, 0, -1, -1, -1, -1, -1,
-        -1, -1, -1, 0, -1, 0, -1, -1, -1, -1, -1,
-        1, -1, -1, 0, -1, 0, -1, -1, -1, -1, -1,
-        1, -1, 1, 0, -1, 0, -1, -1, -1, -1, -1,
-        -1, -1, 1, 0, -1, 0, -1, -1, -1, -1, -1
+        -1, -1, 1, 0, 0, 1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, -1, 1, 0, 0, 1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, 1, 1, 0, 0, 1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, 1, 1, 0, 0, 1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, -1, -1, 0, 0, -1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, -1, -1, 0, 0, -1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, 1, -1, 0, 0, -1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, 1, -1, 0, 0, -1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, -1, 1, 1, 0, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, -1, -1, 1, 0, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, 1, -1, 1, 0, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, 1, 1, 1, 0, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, -1, -1, -1, 0, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, -1, 1, -1, 0, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, 1, 1, -1, 0, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, 1, -1, -1, 0, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, 1, 1, 0, 1, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, 1, 1, 0, 1, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, 1, -1, 0, 1, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, 1, -1, 0, 1, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, -1, -1, 0, -1, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, -1, -1, 0, -1, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        1, -1, 1, 0, -1, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, -1, 1, 0, -1, 0, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0
     };
     const uint16_t cube_idx[] = {
          0, 1, 2,  2, 3, 0,   4, 5, 6,  6, 7, 4,   8, 9,10, 10,11, 8,
@@ -1478,14 +1813,18 @@ static void *gl_render_thread(void *arg) {
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(6 * sizeof(float)));
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(8 * sizeof(float)));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(11 * sizeof(float)));
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(15 * sizeof(float)));
     glBindVertexArray(0);
     /* Dedicated fullscreen sky triangle (was reusing ship indices: diagonal split). */
     GLuint sky_vao = 0, sky_vbo = 0;
     {
         float sky_verts[] = {
-        -1, -1, 0, 0, 0, 1, -1, -1, -1, -1, -1,
-        3, -1, 0, 0, 0, 1, -1, -1, -1, -1, -1,
-        -1, 3, 0, 0, 0, 1, -1, -1, -1, -1, -1
+        -1, -1, 0, 0, 0, 1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        3, -1, 0, 0, 0, 1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0,
+        -1, 3, 0, 0, 0, 1, -1, -1, -1, -1, -1, 0,0,0,0, 1,0,0,0
     };
         glGenVertexArrays(1, &sky_vao); glGenBuffers(1, &sky_vbo);
         glBindVertexArray(sky_vao);
@@ -1567,6 +1906,8 @@ static void *gl_render_thread(void *arg) {
                 glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)(3*sizeof(float)));
                 glEnableVertexAttribArray(2); glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)(6*sizeof(float)));
                 glEnableVertexAttribArray(3); glVertexAttribPointer(3,3,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)(8*sizeof(float)));
+                glEnableVertexAttribArray(4); glVertexAttribPointer(4,4,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)(11*sizeof(float)));
+                glEnableVertexAttribArray(5); glVertexAttribPointer(5,4,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)(15*sizeof(float)));
                 glBindVertexArray(0);
                 slot_idx_count[si] = (GLsizei)g_slot_icount[si];
             }
@@ -1642,7 +1983,7 @@ static void *gl_render_thread(void *arg) {
             static GLuint u_prog_cached = 0;
             static GLint u_tex, u_texOn, u_fog, u_water, u_gravity, u_aurora, u_depth, u_horizon, u_mvp, u_time, u_res, u_tint,
                          u_sky, u_atmo, u_ground, u_cam, u_kind, u_model,
-                         u_imp_pos, u_imp_age, u_imp_on;
+                         u_imp_pos, u_imp_age, u_imp_on, u_bones, u_skinOn;
             if (u_prog_cached != prog) {
                 u_prog_cached = prog;
                 u_tex = glGetUniformLocation(prog, "u_tex");
@@ -1666,6 +2007,8 @@ static void *gl_render_thread(void *arg) {
                 u_imp_pos = glGetUniformLocation(prog, "u_impact_pos");
                 u_imp_age = glGetUniformLocation(prog, "u_impact_time");
                 u_imp_on = glGetUniformLocation(prog, "u_impact_on");
+                u_bones = glGetUniformLocation(prog, "u_bones[0]");
+                u_skinOn = glGetUniformLocation(prog, "u_skinOn");
             }
             if (u_tex >= 0) glUniform1i(u_tex, 0);
             if (u_texOn >= 0) glUniform1f(u_texOn, terrain_tex ? 1.0f : 0.0f);
@@ -1701,6 +2044,12 @@ static void *gl_render_thread(void *arg) {
             if (u_imp_pos >= 0) glUniform3f(u_imp_pos, imp_x, imp_y, imp_z);
             if (u_imp_age >= 0) glUniform1f(u_imp_age, imp_age);
 
+            pthread_mutex_lock(&g_gl_state_mutex);
+            for (int si = 0; si < GL_MAX_SLOTS; si++)
+                if (g_skin[si].has && g_skin[si].anim_speed != 0.0f)
+                    g_skin[si].anim_time += dt * g_skin[si].anim_speed;
+            pthread_mutex_unlock(&g_gl_state_mutex);
+            if (u_skinOn >= 0) glUniform1f(u_skinOn, 0.0f);
             if (u_imp_on >= 0) glUniform1f(u_imp_on, 0.0f); /* sky/instances: no ripple */
             if (u_sky >= 0) glUniform1f(u_sky, 1.0f);
             if (u_atmo >= 0) glUniform3f(u_atmo, g_gl_atmo[0], g_gl_atmo[1], g_gl_atmo[2]);
@@ -1720,10 +2069,11 @@ static void *gl_render_thread(void *arg) {
             if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
             if (u_tint >= 0) glUniform3f(u_tint, 0.34f, 0.40f, 0.48f); /* 5.30 steel, not white */
             if (u_imp_on >= 0) glUniform1f(u_imp_on, 1.0f); /* primary mesh only */
+            upload_skin(0, u_bones, u_skinOn);
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             if (u_imp_on >= 0) glUniform1f(u_imp_on, 0.0f);
-            int last_tint_bucket = -999, last_kind = -999, bound_slot = 0;
+            int last_tint_bucket = -999, last_kind = -999, bound_slot = 0, skin_slot = -2;
             for (int pass = 0; pass < 2; pass++) {
               if (pass == 1) { glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE); }
             for (int ii = 0; ii < inst_cnt; ii++) {
@@ -1768,6 +2118,8 @@ static void *gl_render_thread(void *arg) {
                 if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, imodel);
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, imvp);
                 int islot = (int)(inst_local[ii * 8 + 7] + 0.5f);
+                int eff_slot = (islot > 0 && islot < GL_MAX_SLOTS && slot_vao[islot] && slot_idx_count[islot] > 0) ? islot : 0;
+                if (eff_slot != skin_slot) { skin_slot = eff_slot; upload_skin(eff_slot, u_bones, u_skinOn); }
                 if (islot > 0 && islot < GL_MAX_SLOTS && slot_vao[islot] && slot_idx_count[islot] > 0) {
                     if (bound_slot != islot) { glBindVertexArray(slot_vao[islot]); bound_slot = islot; }
                     glDrawElements(GL_TRIANGLES, slot_idx_count[islot], GL_UNSIGNED_SHORT, 0);
@@ -2014,15 +2366,18 @@ Java_com_cancode_gameloader_MainActivity_nativeLoadGlMesh(
     /* Native-first GLB loader (core: glb_parse_mesh above). */
     float *verts = NULL; uint16_t *indices = NULL;
     size_t vcount = 0, icount = 0;
+    GlSkin skin; memset(&skin, 0, sizeof(skin));
     int parsed = glb_parse_mesh(json_buf, bin_buf, bin_len,
-                                &verts, &vcount, &indices, &icount);
+                                &verts, &vcount, &indices, &icount, &skin);
     free(json_buf);
     free(bin_buf);
-    if (!parsed) return JNI_FALSE;
+    if (!parsed) { gl_skin_free(&skin); return JNI_FALSE; }
     int pos_cnt = (int)vcount, idx_cnt = (int)icount;
 
     pthread_mutex_lock(&g_gl_state_mutex);
     int slot = g_gl_pending_slot;
+    gl_skin_free(&g_skin[slot]);
+    g_skin[slot] = skin;
     if (slot == 0) {
         if (g_gl_mesh_verts) free(g_gl_mesh_verts);
         if (g_gl_mesh_idx) free(g_gl_mesh_idx);
@@ -2088,6 +2443,7 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlTerrain(
         v[3] = nx/nl; v[4] = ny/nl; v[5] = nz/nl;
         v[6] = 8.0f * x / (grid - 1); v[7] = 8.0f * z / (grid - 1);
         v[8] = v[9] = v[10] = -1.0f;
+        v[11]=v[12]=v[13]=v[14]=0; v[15]=1; v[16]=v[17]=v[18]=0;
     }
     size_t k = 0;
     for (int z = 0; z < grid - 1; z++) for (int x = 0; x < grid - 1; x++) {
@@ -2098,6 +2454,7 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlTerrain(
     pthread_mutex_lock(&g_gl_state_mutex);
     if (g_slot_verts[slot]) free(g_slot_verts[slot]);
     if (g_slot_idx[slot]) free(g_slot_idx[slot]);
+    gl_skin_free(&g_skin[slot]);
     g_slot_verts[slot] = verts; g_slot_idx[slot] = idx;
     g_slot_vcount[slot] = vc; g_slot_icount[slot] = ic; g_slot_dirty[slot] = 1;
     pthread_mutex_unlock(&g_gl_state_mutex);
@@ -2204,4 +2561,22 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlTargetFps(
     if (fps < 0) fps = 0;
     if (fps > 240) fps = 240;
     g_gl_target_fps = fps;
+}
+
+/* 5.31 skeletal animation control: clip index, time (s, looped),
+   speed multiplier (0 = paused/scrub). Returns false if slot unrigged. */
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeSetGlAnim(
+    JNIEnv *env, jobject thiz, jint slot, jint clip, jfloat time, jfloat speed
+) {
+    (void)env; (void)thiz;
+    if (slot < 0 || slot >= GL_MAX_SLOTS) return JNI_FALSE;
+    pthread_mutex_lock(&g_gl_state_mutex);
+    GlSkin *sk = &g_skin[slot];
+    if (!sk->has) { pthread_mutex_unlock(&g_gl_state_mutex); return JNI_FALSE; }
+    if (clip >= 0) sk->anim_clip = sk->clips > 0 ? (clip % sk->clips) : 0;
+    if (isfinite(time) && time >= 0.0f) sk->anim_time = time;
+    if (isfinite(speed)) sk->anim_speed = speed < -4.0f ? -4.0f : (speed > 4.0f ? 4.0f : speed);
+    pthread_mutex_unlock(&g_gl_state_mutex);
+    return JNI_TRUE;
 }

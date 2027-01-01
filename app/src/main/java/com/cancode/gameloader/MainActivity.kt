@@ -166,6 +166,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeSetGlTargetFps(fps: Int)
     private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float, gr: Float, gg: Float, gb: Float, fog: Float, water: Float, gravity: Float, aurora: Float, depth: Float, horizon: Float)
     private external fun nativeSetGlTexture(px: ByteArray, w: Int, h: Int): Boolean
+    private external fun nativeSetGlAnim(slot: Int, clip: Int, time: Float, speed: Float): Boolean
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
@@ -656,6 +657,14 @@ class MainActivity : AppCompatActivity() {
                                 JSONObject().put("ok", ok).put("runtime", "gles3").put("mesh", rel).toString()
                             }
                         }
+                    } else if (obj.optString("action") == "gl_anim") {
+                        // 5.31 skeletal animation: {slot, clip, time, speed}
+                        val ok = nativeLoaded && nativeSetGlAnim(
+                            obj.optInt("slot", 0).coerceIn(0, 15),
+                            obj.optInt("clip", 0).coerceIn(0, 63),
+                            bridgeFiniteF(obj.optDouble("time", -1.0), -1f, -1f, 3600f) // -1 = keep playing,
+                            bridgeFiniteF(obj.optDouble("speed", 1.0), 1f, -4f, 4f))
+                        JSONObject().put("ok", ok).put("runtime", "gles3").put("anim", ok).toString()
                     } else if (obj.optString("action") == "gltf_inspect") {
                         val rel = obj.optString("path", "")
                         if (currentWebDir.isBlank() || rel.isBlank()) {
