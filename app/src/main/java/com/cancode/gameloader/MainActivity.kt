@@ -46,6 +46,76 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import androidx.core.view.ViewCompat
 
+// Bridge input validation (engine 4.6): cartridge JSON is untrusted input.
+// NaN/Inf or absurd magnitudes reaching JNI/GLES poisoned matrices and
+// buffers silently; oversized grids/kv values were allocation hazards.
+// Every numeric bridge field now passes bridgeFiniteF (finite or default,
+// then clamped) and text/kv payloads are capped.
+internal fun bridgeFiniteF(v: Double, def: Float, lo: Float, hi: Float): Float =
+    if (v.isNaN() || v.isInfinite()) def else v.toFloat().coerceIn(lo, hi)
+
+internal fun bridgeCapText(s: String, max: Int): String =
+    if (s.length > max) s.substring(0, max) else s
+
+// SQL bridge caps (engine 5.1): statement/arg bounds so a cartridge cannot
+// allocate unbounded rows or text through the SQLite path.
+internal fun bridgeSqlOk(stmt: String, argCount: Int): Boolean =
+    stmt.isNotBlank() && stmt.length <= 4096 && argCount in 0..32
+
+internal fun bridgeSqlArg(s: String): String = bridgeCapText(s, 512)
+
+// KV bridge bounds (engine 5.2): same caps the handler always applied,
+// factored out so they are unit-tested like the SQL caps.
+internal fun bridgeKvOk(key: String, valueLength: Int, isNew: Boolean, count: Int): Boolean =
+    key.isNotBlank() && key.length <= 128 && valueLength <= 1_000_000 &&
+        (!isNew || count < 512)
+
+// Streaming script output + stdin (engine 5.3): run_file/eval may carry
+// stream:true + a stream id and a queued stdin string. Bounds keep a
+// cartridge from queueing unbounded input or addressing an absurd id;
+// streamed chunks are additionally capped in the emitter below.
+internal fun bridgeStreamOk(streamId: String, stdinLength: Int): Boolean =
+    streamId.isNotBlank() && streamId.length <= 64 && stdinLength in 0..65_536
+
+// Rust bridge allowlist (engine 5.7): only the seven exported kernels may
+// be named, with at most the two args the JNI call takes. Before this any
+// fn string (unbounded) and extra args reached nativeRustCall unchecked
+// and an unknown fn surfaced only as a NaN from the native strcmp chain.
+// Native GL pacing (engine 5.8): the stored user fps_cap always wins
+// over a cartridge gl_fps request (0 = uncapped on either side, both
+// clamped to 0..240). Extracted from the gl_fps handler so the contract
+// is unit-tested; the cartridge now sends its stored cap on engage
+// instead of a hardcoded 60 that defeated >60 / uncapped settings.
+internal fun bridgeGlFps(requested: Int, cap: Int): Int {
+    val fps = requested.coerceIn(0, 240)
+    val c = cap.coerceIn(0, 240)
+    return if (c > 0 && (fps == 0 || fps > c)) c else fps
+}
+// Stored fps_cap (engine 5.9): an unset preference is NOT uncapped.
+// Native loop and cartridge both default to 60, but prefs.getInt(...,0)
+// made every fresh install flip to uncapped on the settings reply, with
+// no settings UI to change it. Only an explicitly stored 0 is uncapped.
+internal fun bridgeStoredFpsCap(present: Boolean, value: Int): Int =
+    if (present) value.coerceIn(0, 240) else 60
+internal fun bridgeRustOk(fn: String, argCount: Int): Boolean =
+    argCount in 0..2 && fn in setOf(
+        "version", "bomb_damage", "warp_fov", "ai_skill",
+        "charge_damage", "separation", "landing_grade")
+
+/** C source with the stdin guard macro (engine 5.5): __STDIN_QUEUED is
+ *  defined only when input was actually queued, so cartridge C can guard
+ *  fgets/scanf with #ifdef and older engines (macro absent) compile the
+ *  read out instead of blocking on the app's real stdin. */
+internal fun cStdinSource(code: String, stdinText: String): String =
+    if (stdinText.isEmpty()) code else "#define __STDIN_QUEUED 1\n" + code
+
+/** Python (runner.py) calls emitter.emit(chunk) per printed line while a
+ *  streamed script runs; each chunk is forwarded to the cartridge as
+ *  {id, stream:true, done:false, chunk} before the final reply. */
+class BridgeStreamEmitter(private val onChunk: (String) -> Unit) {
+    fun emit(chunk: String) = onChunk(chunk)
+}
+
 class MainActivity : AppCompatActivity() {
 
     companion object {
@@ -76,7 +146,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private external fun nativeRunC(code: String, workDir: String): String
+    private external fun nativeRunC(
+        code: String, workDir: String, stdinText: String,
+        emitter: BridgeStreamEmitter?
+    ): String
     private external fun nativeSetSurface(surface: android.view.Surface?)
     private external fun nativeBlitClear(argb: Int): Boolean
     private external fun nativeDrawBatch(clearArgb: Int, rects: IntArray): Boolean
@@ -91,7 +164,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeDeformGlMesh(cx: Float, cy: Float, cz: Float, radius: Float, depth: Float): Boolean
     private external fun nativeSetGlInstances(data: FloatArray?): Boolean
     private external fun nativeSetGlTargetFps(fps: Int)
-    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float, gr: Float, gg: Float, gb: Float, fog: Float)
+    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float, gr: Float, gg: Float, gb: Float, fog: Float, water: Float, gravity: Float, aurora: Float)
     private external fun nativeSetGlTexture(px: ByteArray, w: Int, h: Int): Boolean
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
@@ -99,8 +172,37 @@ class MainActivity : AppCompatActivity() {
         scale: Float, autoSpin: Boolean,
         lookX: Float, lookY: Float, lookZ: Float, fov: Float
     )
-    internal fun runC(code: String, workDir: String = currentWebDir): String =
-        if (nativeLoaded) nativeRunC(code, workDir) else "C error: native library unavailable"
+    internal fun runC(
+        code: String,
+        workDir: String = currentWebDir,
+        stdinText: String = "",
+        onChunk: ((String) -> Unit)? = null
+    ): String =
+        if (nativeLoaded) nativeRunC(
+            cStdinSource(code, stdinText), workDir, stdinText,
+            onChunk?.let { BridgeStreamEmitter(it) })
+        else "C error: native library unavailable"
+
+    /** Chunk poster for streamed script output (engine 5.6 C path):
+     *  forwards each chunk to the cartridge as {id, stream, done:false,
+     *  chunk}, capped at 1 MB like the Python/Lua emitters. */
+    private fun streamPoster(streamId: String): (String) -> Unit {
+        var streamedBytes = 0
+        return { chunk: String ->
+            if (streamedBytes < 1_000_000) {
+                streamedBytes += chunk.length
+                val m = JSONObject().put("id", streamId)
+                    .put("stream", true).put("done", false)
+                    .put("chunk", chunk).toString()
+                val q = JSONObject.quote(m)
+                runOnUiThread {
+                    gameWebView.evaluateJavascript(
+                        "if (window.onPyMessage) window.onPyMessage(JSON.parse($q));",
+                        null)
+                }
+            }
+        }
+    }
     external fun nativeCall(payload: String): String
     private external fun nativeRustAvailable(): Boolean
     private external fun nativeRustCall(fn: String, a: Float, b: Float): Float
@@ -179,6 +281,25 @@ class MainActivity : AppCompatActivity() {
     private var isAutoIndenting = false
     private var lastDiagLine: Int = 1
     internal val sharedKv = ConcurrentHashMap<String, String>()
+    // Persistent KV (engine 5.2): was in-memory only, so a cartridge save
+    // mirrored via kv_set never survived relaunch. Loaded once from a
+    // dedicated prefs file on first kv access; write-through on set/del.
+    @Volatile private var kvLoaded = false
+    private val kvLock = Any()
+    private val kvPrefs by lazy {
+        getSharedPreferences("cartridge_kv", MODE_PRIVATE) }
+    internal fun kvEnsureLoaded() {
+        if (kvLoaded) return
+        synchronized(kvLock) {
+            if (kvLoaded) return
+            for ((k, v) in kvPrefs.all) if (v is String) sharedKv.putIfAbsent(k, v)
+            kvLoaded = true
+        }
+    }
+    internal fun kvRemove(key: String) {
+        kvEnsureLoaded(); sharedKv.remove(key)
+        kvPrefs.edit().remove(key).apply()
+    }
     internal var previewPlayer: MediaPlayer? = null
     internal val expandedDirs = mutableSetOf<String>()
     internal var currentEditingFile: File? = null
@@ -191,6 +312,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile internal var glLoopDesired: Boolean = false
     internal val supportedExts = setOf("py", "html", "htm", "js", "lua", "c", "h", "glb", "gltf", "obj", "mtl", "bin", "png", "jpg", "jpeg", "webp", "wav", "ogg", "mp3", "json")
 
+    // Cached SQLite connection (engine 5.1): was open+close per statement,
+    // six opens per cartridge sync. Guarded by sqlLock; reopened if closed.
+    @Volatile private var sqlDb: android.database.sqlite.SQLiteDatabase? = null
+    private val sqlLock = Any()
+
     private val prefs by lazy { getSharedPreferences("game_loader_prefs", MODE_PRIVATE) }
     private val keyFolderUri = "custom_folder_uri"
 
@@ -201,41 +327,59 @@ class MainActivity : AppCompatActivity() {
                 val reply = try {
                     val obj = JSONObject(jsonPayload)
                     if (obj.optString("action") == "kv_set") {
-                        sharedKv[obj.optString("key")] = obj.optString("value")
-                        JSONObject().put("ok", true).toString()
+                        kvEnsureLoaded()
+                        val kvKey = obj.optString("key")
+                        val kvVal = obj.optString("value")
+                        if (!bridgeKvOk(kvKey, kvVal.length, kvKey !in sharedKv, sharedKv.size)) {
+                            JSONObject().put("ok", false).put("error", "kv key/value rejected").toString()
+                        } else {
+                            sharedKv[kvKey] = kvVal
+                            kvPrefs.edit().putString(kvKey, kvVal).apply()
+                            JSONObject().put("ok", true).put("persistent", true).toString()
+                        }
                     } else if (obj.optString("action") == "kv_get") {
+                        kvEnsureLoaded()
                         val k = obj.optString("key")
                         JSONObject().put("ok", true).put("key", k).put("value", sharedKv[k] ?: "").toString()
                     } else if (obj.optString("action") == "kv_del") {
-                        sharedKv.remove(obj.optString("key"))
+                        kvRemove(obj.optString("key"))
                         JSONObject().put("ok", true).toString()
                     } else if (obj.optString("action") == "kv_all") {
+                        kvEnsureLoaded()
                         val m = JSONObject()
                         sharedKv.forEach { (k, v) -> m.put(k, v) }
                         JSONObject().put("ok", true).put("data", m).toString()
                                         } else if (obj.optString("action") == "sql") {
                         // SQLite: persistent structured state for cartridges.
                         try {
-                            val dbFile = java.io.File(filesDir, "cartridge_state.db")
-                            val db = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
                             val stmt = obj.optString("sql", "")
                             val argsArr = obj.optJSONArray("args")
-                            val args = Array(argsArr?.length() ?: 0) { i -> argsArr!!.optString(i) }
-                            val trimmed = stmt.trimStart().lowercase()
-                            val out = JSONObject().put("ok", true)
-                            if (trimmed.startsWith("select") || trimmed.startsWith("pragma")) {
-                                val cur = db.rawQuery(stmt, args)
-                                val rows = org.json.JSONArray()
-                                while (cur.moveToNext()) {
-                                    val row = JSONObject()
-                                    for (c in 0 until cur.columnCount) row.put(cur.getColumnName(c), cur.getString(c) ?: "")
-                                    rows.put(row)
+                            val argCount = argsArr?.length() ?: 0
+                            if (!bridgeSqlOk(stmt, argCount)) {
+                                JSONObject().put("ok", false).put("error", "sql statement rejected").toString()
+                            } else synchronized(sqlLock) {
+                                val db = sqlDb?.takeIf { it.isOpen } ?: run {
+                                    val dbFile = java.io.File(filesDir, "cartridge_state.db")
+                                    android.database.sqlite.SQLiteDatabase
+                                        .openOrCreateDatabase(dbFile, null).also { sqlDb = it }
                                 }
-                                cur.close(); out.put("rows", rows)
-                            } else {
-                                db.execSQL(stmt, args); out.put("rows", org.json.JSONArray())
+                                val args = Array(argCount) { i -> bridgeSqlArg(argsArr!!.optString(i)) }
+                                val trimmed = stmt.trimStart().lowercase()
+                                val out = JSONObject().put("ok", true)
+                                if (trimmed.startsWith("select") || trimmed.startsWith("pragma")) {
+                                    val cur = db.rawQuery(stmt, args)
+                                    val rows = org.json.JSONArray()
+                                    while (rows.length() < 512 && cur.moveToNext()) {
+                                        val row = JSONObject()
+                                        for (c in 0 until cur.columnCount) row.put(cur.getColumnName(c), cur.getString(c) ?: "")
+                                        rows.put(row)
+                                    }
+                                    cur.close(); out.put("rows", rows)
+                                } else {
+                                    db.execSQL(stmt, args); out.put("rows", org.json.JSONArray())
+                                }
+                                out.toString()
                             }
-                            db.close(); out.toString()
                         } catch (e: Throwable) {
                             JSONObject().put("ok", false).put("error", e.message ?: "sql error").toString()
                         }
@@ -255,10 +399,14 @@ class MainActivity : AppCompatActivity() {
                         // {fn,args:[a,b]} -> {ok,runtime:"rust",fn,value,available}
                         val fn = obj.optString("fn", "")
                         val argsArr = obj.optJSONArray("args")
-                        val a = argsArr?.optDouble(0, 0.0)?.toFloat() ?: 0f
-                        val b = argsArr?.optDouble(1, 0.0)?.toFloat() ?: 0f
+                        val a = bridgeFiniteF(argsArr?.optDouble(0, 0.0) ?: 0.0, 0f, -1e6f, 1e6f)
+                        val b = bridgeFiniteF(argsArr?.optDouble(1, 0.0) ?: 0.0, 0f, -1e6f, 1e6f)
                         val avail = nativeLoaded && try { nativeRustAvailable() } catch (_: Throwable) { false }
-                        if (!avail) {
+                        if (!bridgeRustOk(fn, argsArr?.length() ?: 0)) {
+                            JSONObject().put("ok", false).put("runtime", "rust")
+                                .put("fn", bridgeCapText(fn, 32)).put("available", avail)
+                                .put("error", "rust fn rejected").toString()
+                        } else if (!avail) {
                             JSONObject().put("ok", false).put("runtime", "rust")
                                 .put("fn", fn).put("available", false)
                                 .put("error", "rust kernels not linked in this build").toString()
@@ -298,10 +446,26 @@ class MainActivity : AppCompatActivity() {
                         }
                         JSONObject().put("ok", true).put("scheduled", true).toString()
                     } else if (obj.optString("action") == "c") {
+                        // C stdin (5.5) + streamed output (5.6): same
+                        // stream/id/stdin contract as Python/Lua.
                         val code = obj.optString("code", "")
-                        val out = runC(code)
-                        JSONObject().put("ok", !out.startsWith("Error:") && !out.startsWith("C error"))
-                            .put("runtime", "c").put("output", out).toString()
+                        val stdinText = obj.optString("stdin", "")
+                        val streamId = obj.optString("id", "")
+                        val wantStream = obj.optBoolean("stream", false)
+                        if (!bridgeStreamOk(streamId.ifBlank { "c" },
+                                stdinText.length)) {
+                            JSONObject().put("ok", false)
+                                .put("error", "stream id/stdin rejected").toString()
+                        } else {
+                            val out = runC(code, stdinText = stdinText,
+                                onChunk = if (wantStream)
+                                    streamPoster(streamId) else null)
+                            val reply = JSONObject()
+                                .put("ok", !out.startsWith("Error:") && !out.startsWith("C error"))
+                                .put("runtime", "c").put("output", out)
+                            if (wantStream) reply.put("stream", true).put("done", true)
+                            reply.toString()
+                        }
                     } else if (obj.optString("action") == "native_surface") {
                         val visible = obj.optBoolean("visible", true)
                         val transparentWeb = obj.optBoolean("transparent_web", visible)
@@ -401,23 +565,34 @@ class MainActivity : AppCompatActivity() {
                         }
                     } else if (obj.optString("action") == "gl_deform") {
                         val ok = nativeDeformGlMesh(
-                            obj.optDouble("x", 0.0).toFloat(),
-                            obj.optDouble("y", 0.0).toFloat(),
-                            obj.optDouble("z", 0.0).toFloat(),
-                            obj.optDouble("radius", 1.2).toFloat(),
-                            obj.optDouble("depth", 0.45).toFloat()
+                            bridgeFiniteF(obj.optDouble("x", 0.0), 0f, -100f, 100f),
+                            bridgeFiniteF(obj.optDouble("y", 0.0), 0f, -100f, 100f),
+                            bridgeFiniteF(obj.optDouble("z", 0.0), 0f, -100f, 100f),
+                            bridgeFiniteF(obj.optDouble("radius", 1.2), 1.2f, 0f, 100f),
+                            bridgeFiniteF(obj.optDouble("depth", 0.45), 0.45f, -10f, 10f)
                         )
                         JSONObject().put("ok", ok).put("runtime", "gles3").put("deformed", ok).toString()
                     } else if (obj.optString("action") == "hud_state") {
-                        gameHud.hudScore = obj.optInt("score", 0)
-                        gameHud.hudShield = obj.optDouble("shield", 1.0).toFloat()
-                        gameHud.hudHull = obj.optDouble("hull", 1.0).toFloat()
-                        gameHud.hudText = obj.optString("text", "")
-                        gameHud.hudObjective = obj.optString("objective", "")
-                        gameHud.panelTitle = obj.optString("panelTitle", "")
-                        gameHud.panelLines = obj.optString("panel", "")
-                        gameHud.retX = obj.optDouble("retX", -1.0).toFloat()
-                        gameHud.retY = obj.optDouble("retY", -1.0).toFloat()
+                        gameHud.hudScore = obj.optInt("score", 0).coerceAtLeast(0)
+                        gameHud.hudShield = bridgeFiniteF(obj.optDouble("shield", 1.0), 1f, 0f, 1f)
+                        gameHud.hudHull = bridgeFiniteF(obj.optDouble("hull", 1.0), 1f, 0f, 1f)
+                        // Resource meters: absent (-1) hides the bar, so
+                        // older cartridges keep the exact previous HUD.
+                        gameHud.hudBoost = bridgeFiniteF(obj.optDouble("boost", -1.0), -1f, -1f, 1f)
+                        gameHud.hudHeat = bridgeFiniteF(obj.optDouble("heat", -1.0), -1f, -1f, 1f)
+                        gameHud.hudEmp = bridgeFiniteF(obj.optDouble("emp", -1.0), -1f, -1f, 1f)
+                        // Charge meter (engine 5.16): absent (-1) hides it;
+                        // older cartridges keep the exact previous HUD.
+                        gameHud.hudCharge = bridgeFiniteF(obj.optDouble("charge", -1.0), -1f, -1f, 1f)
+                        // Task progress: absent (-1) hides the bar.
+                        gameHud.hudProgress = bridgeFiniteF(obj.optDouble("progress", -1.0), -1f, -1f, 1f)
+                        gameHud.hudProgressLabel = bridgeCapText(obj.optString("progressLabel", "TASK"), 24)
+                        gameHud.hudText = bridgeCapText(obj.optString("text", ""), 512)
+                        gameHud.hudObjective = bridgeCapText(obj.optString("objective", ""), 512)
+                        gameHud.panelTitle = bridgeCapText(obj.optString("panelTitle", ""), 512)
+                        gameHud.panelLines = bridgeCapText(obj.optString("panel", ""), 4096)
+                        gameHud.retX = bridgeFiniteF(obj.optDouble("retX", -1.0), -1f, -1f, 2f)
+                        gameHud.retY = bridgeFiniteF(obj.optDouble("retY", -1.0), -1f, -1f, 2f)
                         gameHud.retLock = obj.optBoolean("lock", false)
                         if (obj.has("active")) {
                             val hudActive = obj.optBoolean("active", true)
@@ -432,20 +607,20 @@ class MainActivity : AppCompatActivity() {
                             nativeSetGlInstances(null)
                             JSONObject().put("ok", true).put("count", 0).toString()
                         } else {
-                            val n = arr.length()
+                            val n = minOf(arr.length(), 4096)
                             val buf = FloatArray(n * 8)
                             var k = 0
                             for (i in 0 until n) {
                                 val it = arr.optJSONArray(i) ?: continue
                                 if (it.length() < 4) continue
-                                buf[k++] = it.optDouble(0, 0.0).toFloat()
-                                buf[k++] = it.optDouble(1, 0.0).toFloat()
-                                buf[k++] = it.optDouble(2, 0.0).toFloat()
-                                buf[k++] = it.optDouble(3, 0.25).toFloat()
-                                buf[k++] = it.optDouble(4, 0.0).toFloat()
-                                buf[k++] = it.optDouble(5, 999.0).toFloat() // yaw; 999=auto-spin
-                                buf[k++] = it.optDouble(6, 0.0).toFloat() // pitch
-                                buf[k++] = it.optDouble(7, 0.0).toFloat() // mesh slot
+                                buf[k++] = bridgeFiniteF(it.optDouble(0, 0.0), 0f, -100000f, 100000f)
+                                buf[k++] = bridgeFiniteF(it.optDouble(1, 0.0), 0f, -100000f, 100000f)
+                                buf[k++] = bridgeFiniteF(it.optDouble(2, 0.0), 0f, -100000f, 100000f)
+                                buf[k++] = bridgeFiniteF(it.optDouble(3, 0.25), 0.25f, 0f, 1000f)
+                                buf[k++] = bridgeFiniteF(it.optDouble(4, 0.0), 0f, 0f, 16f)
+                                buf[k++] = bridgeFiniteF(it.optDouble(5, 999.0), 999f, -10000f, 10000f) // yaw; 999=auto-spin
+                                buf[k++] = bridgeFiniteF(it.optDouble(6, 0.0), 0f, -100f, 100f) // pitch
+                                buf[k++] = bridgeFiniteF(it.optDouble(7, 0.0), 0f, 0f, 15f) // mesh slot
                             }
                             val payload = if (k == buf.size) buf else buf.copyOf(k)
                             nativeSetGlInstances(payload)
@@ -454,12 +629,14 @@ class MainActivity : AppCompatActivity() {
                     } else if (obj.optString("action") == "gl_terrain") {
                         val arr = obj.optJSONArray("heights")
                         val grid = obj.optInt("grid", 0)
-                        if (arr == null || grid < 2 || arr.length() < grid * grid) {
+                        if (arr == null || grid < 2 || grid > 129 || arr.length() < grid * grid) {
                             JSONObject().put("ok", false).put("error", "bad terrain").toString()
                         } else {
-                            val h = FloatArray(grid * grid) { arr.optDouble(it, 0.0).toFloat() }
+                            val h = FloatArray(grid * grid) {
+                                bridgeFiniteF(arr.optDouble(it, 0.0), 0f, -1000f, 1000f) }
                             val ok = nativeLoaded && nativeSetGlTerrain(h, grid,
-                                obj.optDouble("extent", 30.0).toFloat(), obj.optInt("slot", 4))
+                                bridgeFiniteF(obj.optDouble("extent", 30.0), 30f, 1f, 1000f),
+                                obj.optInt("slot", 4).coerceIn(0, 15))
                             JSONObject().put("ok", ok).put("runtime", "gles3").put("terrain", grid).toString()
                         }
                     } else if (obj.optString("action") == "gl_mesh") {
@@ -473,7 +650,7 @@ class MainActivity : AppCompatActivity() {
                             if (!target.path.startsWith(basePrefix) || !target.exists() || !target.isFile) {
                                 JSONObject().put("ok", false).put("error", "asset not found or outside cartridge").toString()
                             } else {
-                                val slot = obj.optInt("slot", 0)
+                                val slot = obj.optInt("slot", 0).coerceIn(0, 15)
                                 val ok = if (slot > 0) nativeLoadGlMeshSlot(target.absolutePath, slot) else nativeLoadGlMesh(target.absolutePath)
                                 JSONObject().put("ok", ok).put("runtime", "gles3").put("mesh", rel).toString()
                             }
@@ -494,18 +671,20 @@ class MainActivity : AppCompatActivity() {
                         }
                     } else if (obj.optString("action") == "settings") {
                         // User settings persisted in prefs: fps_cap (0=uncapped), native_default.
-                        if (obj.has("fps_cap")) prefs.edit().putInt("fps_cap", obj.optInt("fps_cap", 0).coerceIn(0, 240)).apply()
-                        if (obj.has("native_default")) prefs.edit().putBoolean("native_default", obj.optBoolean("native_default", true)).apply()
+                        // Type-guarded writes (5.8): junk types must not
+                        // overwrite stored settings (optInt("abc")=0 used
+                        // to silently uncap fps; optBoolean junk -> true).
+                        if (obj.opt("fps_cap") is Number) prefs.edit().putInt("fps_cap", obj.optInt("fps_cap", 0).coerceIn(0, 240)).apply()
+                        if (obj.opt("native_default") is Boolean) prefs.edit().putBoolean("native_default", obj.optBoolean("native_default", true)).apply()
                         JSONObject().put("ok", true)
-                            .put("fps_cap", prefs.getInt("fps_cap", 0))
+                            .put("fps_cap", bridgeStoredFpsCap(prefs.contains("fps_cap"), prefs.getInt("fps_cap", 60)))
                             .put("native_default", prefs.getBoolean("native_default", true))
                             .put("recent", prefs.getString("recent_game", "") ?: "").toString()
                     } else if (obj.optString("action") == "gl_fps") {
-                        val cap = prefs.getInt("fps_cap", 0)
-                        var fps = obj.optInt("fps", 60).coerceIn(0, 240)
-                        if (cap > 0 && (fps == 0 || fps > cap)) fps = cap
+                        val cap = bridgeStoredFpsCap(prefs.contains("fps_cap"), prefs.getInt("fps_cap", 60))
+                        val fps = bridgeGlFps(obj.optInt("fps", 60), cap)
                         nativeSetGlTargetFps(fps)
-                        JSONObject().put("ok", true).put("fps", fps).toString()
+                        JSONObject().put("ok", true).put("fps", fps).put("cap", cap).toString()
                     } else if (obj.optString("action") == "gl_loop") {
                         val enabled = obj.optBoolean("enabled", true)
                         glLoopDesired = enabled
@@ -525,18 +704,18 @@ class MainActivity : AppCompatActivity() {
                         JSONObject().put("ok", ok).put("runtime", "gles3").put("shader", "queued").toString()
                     } else if (obj.optString("action") == "gl_state") {
                         nativeSetGlState(
-                            obj.optDouble("camX", 0.0).toFloat(),
-                            obj.optDouble("camY", 0.0).toFloat(),
-                            obj.optDouble("camZ", 4.0).toFloat(),
-                            obj.optDouble("rotX", 0.4).toFloat(),
-                            obj.optDouble("rotY", 0.0).toFloat(),
-                            obj.optDouble("rotZ", 0.0).toFloat(),
-                            obj.optDouble("scale", 1.0).toFloat(),
+                            bridgeFiniteF(obj.optDouble("camX", 0.0), 0f, -100000f, 100000f),
+                            bridgeFiniteF(obj.optDouble("camY", 0.0), 0f, -100000f, 100000f),
+                            bridgeFiniteF(obj.optDouble("camZ", 4.0), 4f, -100000f, 100000f),
+                            bridgeFiniteF(obj.optDouble("rotX", 0.4), 0.4f, -100f, 100f),
+                            bridgeFiniteF(obj.optDouble("rotY", 0.0), 0f, -100f, 100f),
+                            bridgeFiniteF(obj.optDouble("rotZ", 0.0), 0f, -100f, 100f),
+                            bridgeFiniteF(obj.optDouble("scale", 1.0), 1f, 0f, 1000f),
                             obj.optBoolean("autoSpin", true),
-                            obj.optDouble("lookX", 0.0).toFloat(),
-                            obj.optDouble("lookY", -0.4).toFloat(),
-                            obj.optDouble("lookZ", -6.0).toFloat(),
-                            obj.optDouble("fov", 62.0).toFloat()
+                            bridgeFiniteF(obj.optDouble("lookX", 0.0), 0f, -100000f, 100000f),
+                            bridgeFiniteF(obj.optDouble("lookY", -0.4), -0.4f, -100000f, 100000f),
+                            bridgeFiniteF(obj.optDouble("lookZ", -6.0), -6f, -100000f, 100000f),
+                            bridgeFiniteF(obj.optDouble("fov", 62.0), 62f, 40f, 90f)
                         )
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "file_mtime") {
@@ -570,13 +749,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     } else if (obj.optString("action") == "gl_atmo") {
                         if (nativeLoaded) nativeSetGlAtmo(
-                            obj.optDouble("r", 0.05).toFloat(),
-                            obj.optDouble("g", 0.10).toFloat(),
-                            obj.optDouble("b", 0.18).toFloat(),
-                            obj.optDouble("gr", 0.30).toFloat(),
-                            obj.optDouble("gg", 0.48).toFloat(),
-                            obj.optDouble("gb", 0.34).toFloat(),
-                            obj.optDouble("fog", 0.016).toFloat())
+                            bridgeFiniteF(obj.optDouble("r", 0.05), 0.05f, 0f, 2f),
+                            bridgeFiniteF(obj.optDouble("g", 0.10), 0.10f, 0f, 2f),
+                            bridgeFiniteF(obj.optDouble("b", 0.18), 0.18f, 0f, 2f),
+                            bridgeFiniteF(obj.optDouble("gr", 0.30), 0.30f, 0f, 2f),
+                            bridgeFiniteF(obj.optDouble("gg", 0.48), 0.48f, 0f, 2f),
+                            bridgeFiniteF(obj.optDouble("gb", 0.34), 0.34f, 0f, 2f),
+                            bridgeFiniteF(obj.optDouble("fog", 0.016), 0.016f, 0f, 0.2f),
+                            bridgeFiniteF(obj.optDouble("water", 0.0), 0f, 0f, 1f),
+                            bridgeFiniteF(obj.optDouble("gravity", 1.0), 1f, 0.2f, 3f),
+                            bridgeFiniteF(obj.optDouble("aurora", 0.0), 0f, 0f, 1f))
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "lua" || obj.optString("action") == "c_file" || obj.optString("action") == "lua_file") {
                         // lua_file/c_file: execute a cartridge-contained source file
@@ -607,13 +789,60 @@ class MainActivity : AppCompatActivity() {
                             JSONObject().put("ok", false)
                                 .put("error", "source file missing or outside cartridge").toString()
                         } else if (act == "c_file") {
-                            val out = runC(code)
-                            JSONObject().put("ok", !out.startsWith("Error:") && !out.startsWith("C error"))
-                                .put("runtime", "c").put("output", out).toString()
+                            // C streamed output (engine 5.6): drain
+                            // thread posts pipe chunks as printed.
+                            val stdinText = obj.optString("stdin", "")
+                            val streamId = obj.optString("id", "")
+                            val wantStream = obj.optBoolean("stream", false)
+                            if (!bridgeStreamOk(streamId.ifBlank { "c_file" },
+                                    stdinText.length)) {
+                                JSONObject().put("ok", false)
+                                    .put("error", "stream id/stdin rejected").toString()
+                            } else {
+                                val out = runC(code, stdinText = stdinText,
+                                    onChunk = if (wantStream)
+                                        streamPoster(streamId) else null)
+                                val reply = JSONObject()
+                                    .put("ok", !out.startsWith("Error:") && !out.startsWith("C error"))
+                                    .put("runtime", "c").put("output", out)
+                                if (wantStream) reply.put("stream", true).put("done", true)
+                                reply.toString()
+                            }
                         } else {
-                            val out = evalLua(code)
-                            JSONObject().put("ok", !out.startsWith("Lua error"))
-                                .put("runtime", "lua").put("output", out).toString()
+                            // Lua streaming + stdin (engine 5.4), same
+                            // contract as Python: line chunks posted as
+                            // printed, final reply stream/done + output.
+                            val streamId = obj.optString("id", "")
+                            val stdinText = obj.optString("stdin", "")
+                            val wantStream = obj.optBoolean("stream", false)
+                            if (!bridgeStreamOk(streamId.ifBlank { "stream" },
+                                    stdinText.length)) {
+                                JSONObject().put("ok", false)
+                                    .put("error", "stream id/stdin rejected").toString()
+                            } else {
+                                var streamedBytes = 0
+                                val onChunk: ((String) -> Unit)? =
+                                    if (!wantStream) null else { chunk: String ->
+                                        if (streamedBytes < 1_000_000) {
+                                            streamedBytes += chunk.length
+                                            val m = JSONObject().put("id", streamId)
+                                                .put("stream", true).put("done", false)
+                                                .put("chunk", chunk).toString()
+                                            val q = JSONObject.quote(m)
+                                            runOnUiThread {
+                                                gameWebView.evaluateJavascript(
+                                                    "if (window.onPyMessage) window.onPyMessage(JSON.parse($q));",
+                                                    null)
+                                            }
+                                        }
+                                    }
+                                val out = evalLua(code, stdinText, onChunk)
+                                val reply = JSONObject()
+                                    .put("ok", !out.startsWith("Lua error"))
+                                    .put("runtime", "lua").put("output", out)
+                                if (wantStream) reply.put("stream", true).put("done", true)
+                                reply.toString()
+                            }
                         }
                     } else if (obj.optString("action") == "scene") {
                         val sceneName = obj.optString("name", "")
@@ -638,6 +867,42 @@ class MainActivity : AppCompatActivity() {
                                     JSONObject().put("ok", true).put("scene", sceneName).put("file", rel).toString()
                                 }
                             }
+                        }
+                    } else if (obj.optString("action") == "run_file" ||
+                        obj.optString("action") == "eval") {
+                        // Streaming output + stdin (engine 5.3): chunks are
+                        // posted to JS as Python prints each line; the final
+                        // reply carries stream/done + full output so a
+                        // cartridge can fall back if no chunk applied.
+                        val streamId = obj.optString("id", "")
+                        val stdinLen = obj.optString("stdin", "").length
+                        val wantStream = obj.optBoolean("stream", false)
+                        if (!bridgeStreamOk(streamId.ifBlank { "stream" }, stdinLen)) {
+                            JSONObject().put("ok", false)
+                                .put("error", "stream id/stdin rejected").toString()
+                        } else {
+                            var streamedBytes = 0
+                            val emitter = if (!wantStream) null else BridgeStreamEmitter { chunk ->
+                                if (streamedBytes < 1_000_000) {
+                                    streamedBytes += chunk.length
+                                    val m = JSONObject().put("id", streamId)
+                                        .put("stream", true).put("done", false)
+                                        .put("chunk", chunk).toString()
+                                    val q = JSONObject.quote(m)
+                                    runOnUiThread {
+                                        gameWebView.evaluateJavascript(
+                                            "if (window.onPyMessage) window.onPyMessage(JSON.parse($q));",
+                                            null)
+                                    }
+                                }
+                            }
+                            val py = Python.getInstance().getModule("runner")
+                            val out = py.callAttr("handle_bridge_stream",
+                                jsonPayload, currentWebDir, emitter).toString()
+                            if (wantStream) try {
+                                JSONObject(out).put("stream", true)
+                                    .put("done", true).toString()
+                            } catch (_: Throwable) { out } else out
                         }
                     } else {
                         val py = Python.getInstance().getModule("runner")
@@ -913,8 +1178,8 @@ class MainActivity : AppCompatActivity() {
             resetNativeOverlay()
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             currentWebDir = ""
-            sharedKv.remove("cartridge_scenes")
-            sharedKv.remove("cartridge_preflight")
+            kvRemove("cartridge_scenes")
+            kvRemove("cartridge_preflight")
         }
         findViewById<MaterialButton>(R.id.btnReloadWeb).setOnClickListener {
             resetNativeOverlay()

@@ -6,7 +6,7 @@
 
 /// ABI version so cartridges can probe that Rust really linked.
 #[no_mangle]
-pub extern "C" fn gl_rust_version() -> i32 { 1 }
+pub extern "C" fn gl_rust_version() -> i32 { 2 }
 
 #[no_mangle]
 pub extern "C" fn gl_bomb_damage(dist: f32, radius: f32) -> f32 {
@@ -39,10 +39,36 @@ pub extern "C" fn gl_charge_damage(charge: f32, base: f32) -> f32 {
     b * (1.0 + 3.0 * c * c)
 }
 
+/// AI separation steering acceleration: quadratic push inside min_dist,
+/// zero at/beyond it. Cartridge caches a 5-point table over dist/min_dist
+/// and interpolates per enemy pair, so the bridge is never called per frame.
+#[no_mangle]
+pub extern "C" fn gl_separation(dist: f32, min_dist: f32) -> f32 {
+    if !dist.is_finite() || !min_dist.is_finite() || min_dist <= 0.0 || dist >= min_dist {
+        0.0
+    } else {
+        let t = (min_dist - dist.max(0.0)) / min_dist;
+        25.6 * min_dist * t * t
+    }
+}
+
+/// Landing grade 0..1000 from sink rate (positive = descending) and
+/// lateral drift. Separable by construction (650 sink + 350 drift), so the
+/// cartridge caches one table per axis and recombines: grade =
+/// sink_table(sink) + drift_table(drift) - 1000.
+#[no_mangle]
+pub extern "C" fn gl_landing_grade(sink: f32, drift: f32) -> f32 {
+    let s = if sink.is_finite() { sink.max(0.0) } else { 42.0 };
+    let d = if drift.is_finite() { drift.abs() } else { 18.0 };
+    let sp = (1.0 - (s - 6.0).max(0.0) / 36.0).clamp(0.0, 1.0);
+    let dp = (1.0 - d / 18.0).clamp(0.0, 1.0);
+    650.0 * sp * sp + 350.0 * dp * dp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn version() { assert_eq!(gl_rust_version(), 1); }
+    #[test] fn version() { assert_eq!(gl_rust_version(), 2); }
     #[test] fn bomb() {
         assert_eq!(gl_bomb_damage(100.0, 46.0), 0.0);
         assert_eq!(gl_bomb_damage(46.0, 46.0), 0.0);
@@ -59,6 +85,25 @@ mod tests {
     #[test] fn ai() {
         assert!((gl_ai_skill(1.0, 0.5) - 1.045).abs() < 1e-4);
         assert_eq!(gl_ai_skill(1000.0, 1.0), 3.2);
+    }
+    #[test] fn separation() {
+        assert_eq!(gl_separation(17.0, 17.0), 0.0);
+        assert_eq!(gl_separation(30.0, 17.0), 0.0);
+        assert!((gl_separation(0.0, 17.0) - 435.2).abs() < 1e-3);
+        assert!((gl_separation(8.5, 17.0) - 108.8).abs() < 1e-3);
+        assert_eq!(gl_separation(f32::NAN, 17.0), 0.0);
+        assert_eq!(gl_separation(1.0, 0.0), 0.0);
+    }
+    #[test] fn landing() {
+        assert_eq!(gl_landing_grade(0.0, 0.0), 1000.0);
+        assert_eq!(gl_landing_grade(6.0, 0.0), 1000.0);
+        assert_eq!(gl_landing_grade(42.0, 18.0), 0.0);
+        assert_eq!(gl_landing_grade(99.0, 99.0), 0.0);
+        // separable: tables recombine exactly
+        let g = gl_landing_grade(15.0, 4.5);
+        let recombined = gl_landing_grade(15.0, 0.0) + gl_landing_grade(0.0, 4.5) - 1000.0;
+        assert!((g - recombined).abs() < 1e-3);
+        assert!(g > 600.0 && g < 800.0);
     }
     #[test] fn charge() {
         assert_eq!(gl_charge_damage(0.0, 2.0), 2.0);

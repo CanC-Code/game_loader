@@ -29,7 +29,7 @@ find_library(glesv3-lib GLESv3)
 target_link_libraries(gameloader_native ${log-lib} ${m-lib} ${android-lib} ${jnigraphics-lib} ${egl-lib} ${glesv3-lib})
 
 # Optional Rust kernels staticlib (built by cargo when available).
-set(GL_RUST_LIB "${CMAKE_SOURCE_DIR}/../../../rust/kernels/target/${ANDROID_ABI}/libgl_kernels.a")
+set(GL_RUST_LIB "${CMAKE_SOURCE_DIR}/../../../../rust/kernels/target/${ANDROID_ABI}/libgl_kernels.a")
 if(EXISTS ${GL_RUST_LIB})
     add_library(gl_kernels STATIC IMPORTED)
     set_target_properties(gl_kernels PROPERTIES IMPORTED_LOCATION ${GL_RUST_LIB})

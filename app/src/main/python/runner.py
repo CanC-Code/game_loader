@@ -9,6 +9,53 @@ import traceback
 import time
 
 _WATCHDOG_SECONDS = 30.0
+_STDIN_CAP = 65_536
+
+
+@contextlib.contextmanager
+def _redirect_stdin(stream):
+    # contextlib has redirect_stdout/stderr but no redirect_stdin.
+    old = sys.stdin
+    sys.stdin = stream
+    try:
+        yield
+    finally:
+        sys.stdin = old
+
+
+class _LineWriter(io.TextIOBase):
+    """Stdout/stderr sink that forwards each completed line to emit()
+    as it is printed (engine 5.3 streaming), keeping the full text for
+    the final reply. A trailing partial line is emitted on close()."""
+
+    def __init__(self, emit):
+        self._emit = emit
+        self._buf = io.StringIO()
+        self._pending = ""
+
+    def writable(self):
+        return True
+
+    def write(self, s):
+        if not isinstance(s, str):
+            s = str(s)
+        self._buf.write(s)
+        self._pending += s
+        while "\n" in self._pending:
+            line, self._pending = self._pending.split("\n", 1)
+            self._emit(line + "\n")
+        return len(s)
+
+    def flush(self):
+        pass
+
+    def close_stream(self):
+        if self._pending:
+            self._emit(self._pending)
+            self._pending = ""
+
+    def getvalue(self):
+        return self._buf.getvalue()
 def _watchdog_tracer(deadline):
     def tracer(frame, event, arg):
         if time.monotonic() > deadline:
@@ -49,8 +96,8 @@ def _purge_game_modules(work_dir: str) -> None:
                 pass
 
 
-def run_script(script_path: str) -> str:
-    buf = io.StringIO()
+def run_script(script_path: str, stdin_text: str = "", emit=None) -> str:
+    buf = _LineWriter(emit) if emit is not None else io.StringIO()
     work_dir = os.path.dirname(os.path.abspath(script_path))
     old_cwd = os.getcwd()
     added_path = False
@@ -60,7 +107,12 @@ def run_script(script_path: str) -> str:
             added_path = True
         _purge_game_modules(work_dir)
         os.chdir(work_dir)
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        # Queued stdin (engine 5.3): input()/readline read the supplied
+        # lines, then EOF -- never the app's real stdin, so a script
+        # waiting for input cannot block the bridge thread forever.
+        stdin = io.StringIO((stdin_text or "")[:_STDIN_CAP])
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf), \
+                _redirect_stdin(stdin):
             sys.settrace(_watchdog_tracer(time.monotonic() + _WATCHDOG_SECONDS))
             try:
                 runpy.run_path(script_path, run_name="__main__")
@@ -72,9 +124,13 @@ def run_script(script_path: str) -> str:
         code = e.code
         if code not in (None, 0):
             print(f"[exit {code}]", file=buf)
+    except EOFError:
+        print("[stdin EOF]", file=buf)
     except BaseException:
         traceback.print_exc(file=buf)
     finally:
+        if isinstance(buf, _LineWriter):
+            buf.close_stream()
         try:
             os.chdir(old_cwd)
         except OSError:
@@ -84,10 +140,12 @@ def run_script(script_path: str) -> str:
     return buf.getvalue() or "(finished with no output)"
 
 
-def eval_expr(code: str) -> str:
-    buf = io.StringIO()
+def eval_expr(code: str, stdin_text: str = "", emit=None) -> str:
+    buf = _LineWriter(emit) if emit is not None else io.StringIO()
     try:
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        stdin = io.StringIO((stdin_text or "")[:_STDIN_CAP])
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf), \
+                _redirect_stdin(stdin):
             try:
                 tree = ast.parse(code, mode="exec")
             except SyntaxError:
@@ -112,16 +170,37 @@ def eval_expr(code: str) -> str:
     except SystemExit as e:
         if e.code not in (None, 0):
             print(f"[exit {e.code}]", file=buf)
+    except EOFError:
+        print("[stdin EOF]", file=buf)
     except BaseException:
         traceback.print_exc(file=buf)
+    if isinstance(buf, _LineWriter):
+        buf.close_stream()
     return buf.getvalue() or "(ok)"
 
 
 def handle_bridge(payload_json: str, work_dir: str = "") -> str:
     """Called from WebView JS via window.GameBridge.send(json)."""
+    return _handle_bridge(payload_json, work_dir, None)
+
+
+def handle_bridge_stream(payload_json: str, work_dir: str = "", emitter=None) -> str:
+    """Engine 5.3: like handle_bridge, but printed lines are forwarded
+    to emitter.emit(chunk) as the script produces them (Kotlin bridge
+    object), or emitter(chunk) when a plain callable is passed."""
+    if emitter is None:
+        return _handle_bridge(payload_json, work_dir, None)
+    emit = getattr(emitter, "emit", None)
+    if not callable(emit):
+        emit = emitter if callable(emitter) else None
+    return _handle_bridge(payload_json, work_dir, emit)
+
+
+def _handle_bridge(payload_json: str, work_dir: str, emit) -> str:
     try:
         msg = json.loads(payload_json)
         action = msg.get("action", "ping")
+        stdin_text = str(msg.get("stdin", "") or "")[:_STDIN_CAP]
 
         if action == "ping":
             return json.dumps({"ok": True, "reply": "pong from Python 3.11", "count": _BRIDGE_STATE["count"]})
@@ -132,7 +211,7 @@ def handle_bridge(payload_json: str, work_dir: str = "") -> str:
             return json.dumps({"ok": True, "count": _BRIDGE_STATE["count"], "echo": msg.get("input", "")})
 
         if action == "eval":
-            out = eval_expr(str(msg.get("code", "")))
+            out = eval_expr(str(msg.get("code", "")), stdin_text, emit)
             return json.dumps({"ok": True, "output": out})
 
         if action == "run_file":
@@ -145,7 +224,8 @@ def handle_bridge(payload_json: str, work_dir: str = "") -> str:
             if os.path.commonpath([base, target]) != base:
                 return json.dumps({"ok": False, "error": "File outside cartridge"})
             if os.path.isfile(target):
-                return json.dumps({"ok": True, "output": run_script(target)})
+                return json.dumps({"ok": True,
+                                   "output": run_script(target, stdin_text, emit)})
             return json.dumps({"ok": False, "error": f"File not found: {target}"})
 
         # Unknown actions are errors, not false successes a game can't detect.

@@ -4,8 +4,10 @@ import android.view.View
 import androidx.documentfile.provider.DocumentFile
 import com.chaquo.python.Python
 import org.luaj.vm2.lib.jse.JsePlatform
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.io.PrintStream
 
 /** Lua globals with os.exit intercepted: LuaJ's OsLib.exit calls
@@ -33,16 +35,53 @@ internal fun makeLuaGlobals(workDir: String? = null): org.luaj.vm2.Globals {
     return globals
 }
 
+/** Line-buffered Lua output forwarder (engine 5.4): every byte still
+ *  lands in [sink] for the final reply, and each completed line is also
+ *  handed to [onChunk] as produced so the cartridge sees streamed Lua
+ *  print output, mirroring the Python line writer. */
+internal class LuaLineForwarder(
+    private val sink: ByteArrayOutputStream,
+    private val onChunk: ((String) -> Unit)?
+) : OutputStream() {
+    private val pending = ByteArrayOutputStream()
+    override fun write(b: Int) {
+        sink.write(b)
+        pending.write(b)
+        if (b == '\n'.code) flushPending()
+    }
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        for (i in off until off + len) write(b[i].toInt() and 0xFF)
+    }
+    fun flushPending() {
+        if (pending.size() > 0) {
+            val s = pending.toString("UTF-8")
+            pending.reset()
+            onChunk?.invoke(s)
+        }
+    }
+}
+
 // Persistent REPL/bridge Lua state (x=1 then print(x) works, like Python).
 private var luaReplGlobals: org.luaj.vm2.Globals? = null
 
-internal fun MainActivity.evalLua(code: String): String {
+internal fun MainActivity.evalLua(
+    code: String,
+    stdinText: String = "",
+    onChunk: ((String) -> Unit)? = null
+): String {
     val buf = ByteArrayOutputStream()
-    val ps = PrintStream(buf)
+    val forwarder = LuaLineForwarder(buf, onChunk)
+    val ps = PrintStream(forwarder)
     return try {
         val globals = luaReplGlobals ?: makeLuaGlobals().also { luaReplGlobals = it }
         globals.STDOUT = ps
         globals.STDERR = ps
+        // Queued stdin (engine 5.4): io.read consumes this string then
+        // EOFs; never the app's real stdin. __stdin_queued lets scripts
+        // guard the read so older engines (flag absent) cannot block.
+        globals.STDIN = ByteArrayInputStream(stdinText.toByteArray(Charsets.UTF_8))
+        globals.set("__stdin_queued",
+            org.luaj.vm2.LuaValue.valueOf(stdinText.isNotEmpty()))
         // Watchdog: instruction-count hook aborts runaway Lua loops.
         try {
             val dbg = globals.get("debug")
@@ -62,6 +101,7 @@ internal fun MainActivity.evalLua(code: String): String {
             try { globals.get("debug").get("sethook").call() } catch (_: Throwable) {}
         }
         ps.flush()
+        forwarder.flushPending()
         val printed = buf.toString("UTF-8")
         when {
             printed.isNotEmpty() && !res.isnil() -> printed + res.tojstring() + "\n"
@@ -71,6 +111,7 @@ internal fun MainActivity.evalLua(code: String): String {
         }
     } catch (e: Throwable) {
         ps.flush()
+        forwarder.flushPending()
         val printed = buf.toString("UTF-8")
         printed + "Lua error: ${e.message ?: e.javaClass.simpleName}"
     }

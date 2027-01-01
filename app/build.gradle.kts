@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 13
-        versionName = "4.0"
+        versionCode = 41
+        versionName = "5.18"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -104,7 +104,7 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
         if [ -z "${'$'}NDK" ] || [ ! -d "${'$'}NDK" ]; then
           NDK="${'$'}(ls -d "${'$'}ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
         fi
-        echo "Rust kernels: using NDK ${'$'}NDK"
+        cargo --version; rustc --version; echo "Rust kernels: using NDK ${'$'}NDK"
         BIN="${'$'}NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
         if [ ! -d "${'$'}BIN" ]; then BIN="${'$'}NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"; fi
         ls "${'$'}BIN" | grep -E 'aarch64-linux-android24-clang${'$'}|x86_64-linux-android24-clang${'$'}'
@@ -125,7 +125,7 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
         ls -lh target/arm64-v8a/libgl_kernels.a target/x86_64/libgl_kernels.a
         for abi in arm64-v8a x86_64; do
           echo "Rust symbols in ${'$'}abi:"
-          "${'$'}BIN/llvm-nm" "target/${'$'}abi/libgl_kernels.a" | grep -E ' T gl_(rust_version|bomb_damage|warp_fov|ai_skill|charge_damage)${'$'}'
+          "${'$'}BIN/llvm-nm" "target/${'$'}abi/libgl_kernels.a" | grep -E ' T gl_(rust_version|bomb_damage|warp_fov|ai_skill|charge_damage|separation|landing_grade)${'$'}'
         done
     """.trimIndent(), "buildRustKernels", rustKernelsDir.absolutePath)
 }

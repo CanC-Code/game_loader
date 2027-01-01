@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <android/native_window_jni.h>
 #include <android/log.h>
@@ -22,6 +23,8 @@ extern float gl_bomb_damage(float dist, float radius);
 extern float gl_warp_fov(float speed);
 extern float gl_ai_skill(float level, float perf);
 extern float gl_charge_damage(float charge, float base);
+extern float gl_separation(float dist, float min_dist);
+extern float gl_landing_grade(float sink, float drift);
 #endif
 
 JNIEXPORT jboolean JNICALL
@@ -50,6 +53,8 @@ Java_com_cancode_gameloader_MainActivity_nativeRustCall(
     else if (strcmp(fn, "warp_fov") == 0) out = gl_warp_fov(a);
     else if (strcmp(fn, "ai_skill") == 0) out = gl_ai_skill(a, b);
     else if (strcmp(fn, "charge_damage") == 0) out = gl_charge_damage(a, b);
+    else if (strcmp(fn, "separation") == 0) out = gl_separation(a, b);
+    else if (strcmp(fn, "landing_grade") == 0) out = gl_landing_grade(a, b);
     else if (strcmp(fn, "version") == 0) out = (float)gl_rust_version();
     (*env)->ReleaseStringUTFChars(env, jfn, fn);
     return out;
@@ -319,14 +324,25 @@ Java_com_cancode_gameloader_MainActivity_nativeTriggerPython(
     }
 }
 
+static void sanitize_utf8(char *s, size_t len);
+
 /* Drain thread for PicoC output: reading only after PicoC returns deadlocks
-   once a script prints more than the pipe capacity (~64 KB). */
+   once a script prints more than the pipe capacity (~64 KB). Engine 5.6:
+   when an emitter is set, each pipe read is also forwarded to Kotlin as
+   a streamed chunk (BridgeStreamEmitter.emit) as it lands. The drain
+   thread attaches to the JVM itself; the inline fallback runs on the
+   owner thread and reuses its JNIEnv without detaching it. */
 typedef struct {
     int fd;
     char *buf;
     size_t len;
     size_t cap;
     int truncated;
+    JavaVM *vm;
+    jobject emitter;      /* global ref, or NULL when not streaming */
+    jmethodID emit_mid;
+    JNIEnv *owner_env;
+    pthread_t owner;
 } PipeDrain;
 
 static void *pipe_drain_thread(void *arg) {
@@ -334,7 +350,32 @@ static void *pipe_drain_thread(void *arg) {
     const size_t max_keep = 1024 * 1024;
     char chunk[4096];
     ssize_t n;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    if (d->emitter && d->vm) {
+        if (pthread_equal(pthread_self(), d->owner)) {
+            env = d->owner_env;
+        } else if ((*d->vm)->AttachCurrentThread(d->vm, &env, NULL) == JNI_OK) {
+            attached = 1;
+        }
+    }
     while ((n = read(d->fd, chunk, sizeof(chunk))) > 0) {
+        if (env && d->emitter && d->emit_mid) {
+            char *copy = (char *)malloc((size_t)n + 1);
+            if (copy) {
+                memcpy(copy, chunk, (size_t)n);
+                copy[n] = '\0';
+                sanitize_utf8(copy, (size_t)n);
+                jstring js = (*env)->NewStringUTF(env, copy);
+                free(copy);
+                if (js) {
+                    (*env)->CallVoidMethod(env, d->emitter, d->emit_mid, js);
+                    if ((*env)->ExceptionCheck(env))
+                        (*env)->ExceptionClear(env);
+                    (*env)->DeleteLocalRef(env, js);
+                }
+            }
+        }
         if (d->len >= max_keep) { d->truncated = 1; continue; }
         size_t want = (size_t)n;
         if (d->len + want > max_keep) { want = max_keep - d->len; d->truncated = 1; }
@@ -349,6 +390,27 @@ static void *pipe_drain_thread(void *arg) {
         memcpy(d->buf + d->len, chunk, want);
         d->len += want;
     }
+    if (attached) (*d->vm)->DetachCurrentThread(d->vm);
+    return NULL;
+}
+
+/* Feeder thread for queued C stdin (engine 5.5): writing up to 64 KB
+   inline could block on a full pipe before PicoC starts reading. */
+typedef struct {
+    int fd;
+    const char *data;
+    size_t len;
+} PipeFeed;
+
+static void *pipe_feed_thread(void *arg) {
+    PipeFeed *f = (PipeFeed *)arg;
+    size_t off = 0;
+    while (off < f->len) {
+        ssize_t n = write(f->fd, f->data + off, f->len - off);
+        if (n <= 0) break; /* EPIPE: program exited without reading */
+        off += (size_t)n;
+    }
+    close(f->fd);
     return NULL;
 }
 
@@ -379,7 +441,9 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     JNIEnv *env,
     jobject thiz,
     jstring jcode,
-    jstring jworkdir
+    jstring jworkdir,
+    jstring jstdin,
+    jobject jemitter
 ) {
     (void)thiz;
     if (!jcode) {
@@ -407,6 +471,17 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
         }
     }
 
+    char *stdin_text = NULL;
+    size_t stdin_len = 0;
+    if (jstdin) {
+        const char *si = (*env)->GetStringUTFChars(env, jstdin, 0);
+        if (si) {
+            stdin_text = strdup(si);
+            if (stdin_text) stdin_len = strlen(stdin_text);
+            (*env)->ReleaseStringUTFChars(env, jstdin, si);
+        }
+    }
+
     pthread_mutex_lock(&g_picoc_mutex);
     /* Run with the cartridge/script directory as cwd so fopen("data.txt")
        and #include "helper.h" resolve next to the script, like Python. */
@@ -420,15 +495,60 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
         pthread_mutex_unlock(&g_picoc_mutex);
         free(code);
         free(workdir);
+        free(stdin_text);
         return (*env)->NewStringUTF(env, "Error: failed to create output pipe");
     }
 
-    PipeDrain drain = { pipefd[0], NULL, 0, 0, 0 };
+    /* Queued stdin on fd 0 (engine 5.5): always a pipe, so an empty
+       queue is immediate EOF and fgets/scanf can never block on the
+       app's real stdin. Unbuffered stdin prevents libc buffering
+       unread queued bytes into the next run. */
+    int inpipe[2] = { -1, -1 };
+    PipeFeed feed = { -1, stdin_text, stdin_len };
+    pthread_t feed_thread;
+    int feed_started = 0;
+    int saved_in = -1;
+    if (pipe(inpipe) == 0) {
+        signal(SIGPIPE, SIG_IGN); /* writer EPIPEs if C never reads */
+        saved_in = dup(STDIN_FILENO);
+        if (saved_in >= 0) dup2(inpipe[0], STDIN_FILENO);
+        close(inpipe[0]);
+        feed.fd = inpipe[1];
+        setvbuf(stdin, NULL, _IONBF, 0);
+        clearerr(stdin);
+        feed_started = pthread_create(&feed_thread, NULL,
+                                      pipe_feed_thread, &feed) == 0;
+        if (!feed_started) close(inpipe[1]); /* EOF; queued input lost */
+    }
+
+    PipeDrain drain = { pipefd[0], NULL, 0, 0, 0,
+                        NULL, NULL, NULL, env, pthread_self() };
+    if (jemitter) { /* streamed C output (engine 5.6) */
+        if ((*env)->GetJavaVM(env, &drain.vm) == JNI_OK) {
+            drain.emitter = (*env)->NewGlobalRef(env, jemitter);
+            jclass ecls = (*env)->GetObjectClass(env, jemitter);
+            if (ecls) {
+                drain.emit_mid = (*env)->GetMethodID(
+                    env, ecls, "emit", "(Ljava/lang/String;)V");
+                (*env)->DeleteLocalRef(env, ecls);
+            }
+            if (!drain.emitter || !drain.emit_mid) {
+                if (drain.emitter)
+                    (*env)->DeleteGlobalRef(env, drain.emitter);
+                drain.emitter = NULL;
+                drain.emit_mid = NULL;
+            }
+        }
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
     pthread_t drain_thread;
     int drain_started = pthread_create(&drain_thread, NULL, pipe_drain_thread, &drain) == 0;
 
     fflush(stdout);
     fflush(stderr);
+    /* Line-buffer stdout so printf lines reach the drain thread (and
+       the streamed emitter) as printed, not only at exit. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
     int saved_out = dup(STDOUT_FILENO);
     int saved_err = dup(STDERR_FILENO);
     if (saved_out >= 0) dup2(pipefd[1], STDOUT_FILENO);
@@ -455,6 +575,9 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
     fflush(stderr);
     if (saved_out >= 0) { dup2(saved_out, STDOUT_FILENO); close(saved_out); }
     if (saved_err >= 0) { dup2(saved_err, STDERR_FILENO); close(saved_err); }
+    if (saved_in >= 0) { dup2(saved_in, STDIN_FILENO); close(saved_in); }
+    clearerr(stdin); /* drop queued-run EOF before the next reader */
+    if (feed_started) pthread_join(feed_thread, NULL);
 
     if (drain_started) {
         pthread_join(drain_thread, NULL);
@@ -463,10 +586,12 @@ Java_com_cancode_gameloader_MainActivity_nativeRunC(
         pipe_drain_thread(&drain);
     }
     close(pipefd[0]);
+    if (drain.emitter) (*env)->DeleteGlobalRef(env, drain.emitter);
     if (have_cwd) { if (chdir(saved_cwd) != 0) { } }
     pthread_mutex_unlock(&g_picoc_mutex);
     free(code);
     free(workdir);
+    free(stdin_text);
 
     const char *note = drain.truncated ? "\n[output truncated at 1 MB]" : "";
     size_t out_len = drain.len + strlen(note);
@@ -507,6 +632,9 @@ static int g_gl_pending_slot = 0;
 static float g_gl_atmo[3] = { 0.05f, 0.10f, 0.18f };
 static float g_gl_ground[3] = { 0.30f, 0.48f, 0.34f };
 static float g_gl_fog = 0.016f; /* gl_atmo fog density (weather) */
+static float g_gl_water = 0.0f; /* gl_atmo water level 0..1 (biome) */
+static float g_gl_gravity = 1.0f; /* gl_atmo gravity (planet); 1 = neutral */
+static float g_gl_aurora = 0.0f; /* gl_atmo aurora front strength 0..1 */
 /* Terrain texture (gl_texture): RGBA bytes queued from Kotlin, uploaded
    on the GL thread; sampled by terrain kind in the default shader. */
 static unsigned char *g_gl_tex_pending = NULL;
@@ -518,7 +646,10 @@ static char *g_gl_frag_src = NULL;
 static volatile int g_gl_shader_dirty = 0;
 
 /* Dynamic GLB mesh upload state (mutex-guarded by g_gl_state_mutex) */
-static float *g_gl_mesh_verts = NULL;     /* interleaved pos(3) + norm(3) */
+/* Vertex stride 11: pos(3) + norm(3) + uv(2) + material baseColor(3).
+   uv.x=-1 / col.r=-1 sentinels = absent (cube, sky, terrain colour). */
+#define GL_VERT_STRIDE 11
+static float *g_gl_mesh_verts = NULL;
 static size_t g_gl_mesh_vert_count = 0;
 static uint16_t *g_gl_mesh_idx = NULL;
 static size_t g_gl_mesh_idx_count = 0;
@@ -549,16 +680,22 @@ typedef struct {
 static GlMeshSlot *g_gl_slots = NULL;
 static int g_gl_slot_count = 0;
 
-/* Minimal JSON integer lookup: finds "key": <int> inside a slice */
+/* GLB_PARSE_BEGIN (extracted verbatim by the v84 fuzz harness) */
+/* Minimal JSON integer lookup: finds "key": <int> inside a slice.
+   Values are clamped: a hostile count must not overflow int via strtol. */
 static int glb_find_int(const char *start, const char *end, const char *key, int *out) {
     const char *p = start;
     size_t klen = strlen(key);
+    if (!start || !end || end <= start) return 0;
     while (p + klen + 2 < end) {
         if (*p == '"' && strncmp(p + 1, key, klen) == 0 && p[klen + 1] == '"') {
             p += klen + 2;
             while (p < end && (*p == ' ' || *p == '\t' || *p == ':' )) p++;
             if (p < end && ((*p >= '0' && *p <= '9') || *p == '-')) {
-                *out = (int)strtol(p, NULL, 10);
+                long v = strtol(p, NULL, 10);
+                if (v > 2147483647L) v = 2147483647L;
+                if (v < -2147483647L - 1L) v = -2147483647L - 1L;
+                *out = (int)v;
                 return 1;
             }
         }
@@ -567,38 +704,47 @@ static int glb_find_int(const char *start, const char *end, const char *key, int
     return 0;
 }
 
-/* Locate the Nth {...} object inside a named JSON array (e.g. "accessors":[...]) */
-static int glb_array_obj(const char *json, const char *arr_name, int idx, const char **o_start, const char **o_end) {
-    /* Require an array OF OBJECTS: "nodes" also appears as scenes:[{"nodes":[0,1]}],
-       which previously matched first and made every GLB load fail -> fallback cube. */
+/* Locate the Nth {...} object inside a named JSON array within a slice
+   (e.g. "accessors":[...]). Requires an array OF OBJECTS: "nodes" also
+   appears as scenes:[{"nodes":[0,1]}], which previously matched first and
+   made every GLB load fail -> fallback cube. Brace matching is string
+   aware so a node named "a{b}c" cannot desync the scan (v84). */
+static int glb_slice_array_obj(const char *start, const char *end,
+                               const char *arr_name, int idx,
+                               const char **o_start, const char **o_end) {
+    if (!start || !end || idx < 0) return 0;
     char pat[64];
-    snprintf(pat, sizeof(pat), "\"%s\":[{", arr_name);
-    const char *p = strstr(json, pat);
-    if (!p) {
-        snprintf(pat, sizeof(pat), "\"%s\": [{", arr_name);
-        p = strstr(json, pat);
-        if (!p) return 0;
+    const char *p = NULL;
+    for (int variant = 0; variant < 2 && !p; variant++) {
+        snprintf(pat, sizeof(pat), variant ? "\"%s\": [{" : "\"%s\":[{", arr_name);
+        size_t plen = strlen(pat);
+        for (const char *q = start; q + plen <= end; q++)
+            if (strncmp(q, pat, plen) == 0) { p = q; break; }
     }
-    p = strchr(p, '[');
     if (!p) return 0;
+    p = strchr(p, '[');
+    if (!p || p >= end) return 0;
     p++;
     int cur = 0;
-    while (*p) {
+    while (p < end) {
         if (*p == ']') return 0;
         if (*p == '{') {
             const char *s = p;
-            int depth = 1;
+            int depth = 1, in_str = 0, esc = 0;
             p++;
-            while (*p && depth > 0) {
-                if (*p == '{') depth++;
-                else if (*p == '}') depth--;
+            while (p < end && depth > 0) {
+                char c = *p;
+                if (in_str) {
+                    if (esc) esc = 0;
+                    else if (c == '\\') esc = 1;
+                    else if (c == '"') in_str = 0;
+                } else if (c == '"') in_str = 1;
+                else if (c == '{') depth++;
+                else if (c == '}') depth--;
                 p++;
             }
-            if (cur == idx) {
-                *o_start = s;
-                *o_end = p;
-                return 1;
-            }
+            if (depth != 0) return 0;
+            if (cur == idx) { *o_start = s; *o_end = p; return 1; }
             cur++;
             continue;
         }
@@ -606,22 +752,269 @@ static int glb_array_obj(const char *json, const char *arr_name, int idx, const 
     }
     return 0;
 }
+static int glb_array_obj(const char *json, const char *arr_name, int idx,
+                         const char **o_start, const char **o_end) {
+    if (!json) return 0;
+    return glb_slice_array_obj(json, json + strlen(json), arr_name, idx, o_start, o_end);
+}
+
+static float glb_finite_or(float v, float fallback) {
+    return (v == v && v <= 3.402823466e38f && v >= -3.402823466e38f) ? v : fallback;
+}
+/* Parse up to count floats from the first [...] inside a slice, bounded
+   by the slice end; stops cleanly on malformed numbers. */
+static int glb_parse_floats(const char *s, const char *e, const char *key,
+                            float *out, int count) {
+    const char *p = s;
+    size_t klen = strlen(key);
+    while (p + klen + 2 < e) {
+        if (*p == '"' && strncmp(p + 1, key, klen) == 0 && p[klen + 1] == '"') {
+            p = strchr(p + klen + 2, '[');
+            if (!p || p >= e) return 0;
+            int got = 0;
+            while (got < count && p < e) {
+                char *e2 = NULL;
+                float v = strtof(p + 1, &e2);
+                if (!e2 || e2 == p + 1) break;
+                out[got++] = v;
+                p = e2;
+                while (p < e && (*p == ',' || *p == ' ' || *p == '\t')) p++;
+                p--; /* loop re-advances past the separator position */
+            }
+            return got;
+        }
+        p++;
+    }
+    return 0;
+}
+/* Byte range of cnt strided elements must lie fully inside the BIN chunk.
+   All arithmetic is 64-bit after sign checks, so hostile offsets/counts
+   cannot wrap into range. */
+static int glb_range_ok(int off, int cnt, int stride, int elem, uint32_t bin_len) {
+    if (off < 0 || cnt <= 0 || stride < elem || stride > 4096) return 0;
+    uint64_t need = (uint64_t)off + (uint64_t)(cnt - 1) * (uint64_t)stride + (uint64_t)elem;
+    return need <= (uint64_t)bin_len;
+}
+static int glb_accessor(const char *json, int acc_i, int *bv, int *cnt,
+                        int *off, int *comp) {
+    const char *as = NULL, *ae = NULL;
+    *bv = -1; *cnt = 0; *off = 0; *comp = -1;
+    if (!glb_array_obj(json, "accessors", acc_i, &as, &ae)) return 0;
+    glb_find_int(as, ae, "bufferView", bv);
+    glb_find_int(as, ae, "count", cnt);
+    glb_find_int(as, ae, "byteOffset", off);
+    glb_find_int(as, ae, "componentType", comp);
+    return *bv >= 0;
+}
+static int glb_buffer_view(const char *json, int bv_i, int *off, int *stride) {
+    const char *s = NULL, *e = NULL;
+    *off = 0; *stride = 0;
+    if (!glb_array_obj(json, "bufferViews", bv_i, &s, &e)) return 0;
+    glb_find_int(s, e, "byteOffset", off);
+    glb_find_int(s, e, "byteStride", stride);
+    return 1;
+}
+
+/* Parse a GLB JSON+BIN pair into merged stride-11 vertices + uint16
+   indices. v84 hardening/expansion over the original loader:
+   - EVERY primitive of every mesh (was: first primitive only, so a
+     multi-material editor export silently lost geometry)
+   - byteStride (interleaved attributes) honored for POSITION/TEXCOORD_0
+   - componentType validated (float pos/uv; ubyte/ushort/uint indices)
+   - index values range-checked per triangle (was: base+ix truncated to
+     uint16, wrapping corrupt indices onto wrong vertices)
+   - total vertices capped at the uint16 index space (extra primitives
+     skipped, never wrapped)
+   - NaN/Inf positions, matrix and material values sanitized (one NaN
+     vertex previously poisoned the bounds and made the mesh vanish)
+   - unaligned-safe memcpy reads (accessor offsets need not align)
+   - realloc failure preserves the old buffer; counts capped.
+   A bad primitive is skipped; the mesh fails only if nothing parses. */
+static int glb_parse_mesh(const char *json, const uint8_t *bin, uint32_t bin_len,
+                          float **out_verts, size_t *out_vcount,
+                          uint16_t **out_idx, size_t *out_icount) {
+    *out_verts = NULL; *out_vcount = 0; *out_idx = NULL; *out_icount = 0;
+    if (!json || !bin || bin_len == 0) return 0;
+    float *verts = NULL; uint16_t *indices = NULL;
+    size_t vcap = 0, vcount = 0, icap = 0, icount = 0;
+    for (int node_i = 0; node_i < 512; node_i++) {
+        const char *ns = NULL, *ne = NULL;
+        if (!glb_array_obj(json, "nodes", node_i, &ns, &ne)) break;
+        int mesh_i = -1;
+        if (!glb_find_int(ns, ne, "mesh", &mesh_i)) continue;
+        float m[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        float raw_m[16];
+        if (glb_parse_floats(ns, ne, "matrix", raw_m, 16) == 16)
+            for (int k = 0; k < 16; k++)
+                m[k] = glb_finite_or(raw_m[k], (k % 5 == 0) ? 1.0f : 0.0f);
+        const char *ms = NULL, *me = NULL;
+        if (!glb_array_obj(json, "meshes", mesh_i, &ms, &me)) continue;
+        for (int prim_i = 0; prim_i < 64; prim_i++) {
+            const char *ps = NULL, *pe = NULL;
+            if (!glb_slice_array_obj(ms, me, "primitives", prim_i, &ps, &pe)) {
+                if (prim_i == 0) { ps = ms; pe = me; } /* legacy flat mesh */
+                else break;
+            }
+            int pos_acc = -1, idx_acc = -1, uv_acc = -1, mat_i = -1;
+            if (!glb_find_int(ps, pe, "POSITION", &pos_acc)) continue;
+            if (!glb_find_int(ps, pe, "indices", &idx_acc)) continue;
+            glb_find_int(ps, pe, "TEXCOORD_0", &uv_acc);
+            glb_find_int(ps, pe, "material", &mat_i);
+            float mat_col[3] = {-1.0f, -1.0f, -1.0f};
+            if (mat_i >= 0) {
+                const char *mts = NULL, *mte = NULL;
+                if (glb_array_obj(json, "materials", mat_i, &mts, &mte)) {
+                    float bc[3];
+                    if (glb_parse_floats(mts, mte, "baseColorFactor", bc, 3) == 3)
+                        for (int k = 0; k < 3; k++) {
+                            float c = glb_finite_or(bc[k], -1.0f);
+                            mat_col[k] = c < 0 ? -1.0f : (c > 1 ? 1.0f : c);
+                        }
+                }
+            }
+            int pos_bv, pos_cnt, pos_aoff, pos_comp, idx_bv, idx_cnt, idx_aoff, idx_comp;
+            if (!glb_accessor(json, pos_acc, &pos_bv, &pos_cnt, &pos_aoff, &pos_comp)) continue;
+            if (!glb_accessor(json, idx_acc, &idx_bv, &idx_cnt, &idx_aoff, &idx_comp)) continue;
+            if (pos_comp != 5126) continue; /* POSITION must be float vec3 */
+            int isz = idx_comp == 5125 ? 4 : idx_comp == 5123 ? 2 : idx_comp == 5121 ? 1 : 0;
+            if (!isz) continue;
+            if (pos_cnt <= 0 || pos_cnt > 200000) continue;
+            if (idx_cnt <= 0 || idx_cnt > 600000) continue;
+            if (vcount + (size_t)pos_cnt > 65536) continue; /* uint16 space */
+            if (icount + (size_t)idx_cnt > 4000000) continue;
+            int pos_bvoff, pos_stride, idx_bvoff, idx_stride;
+            if (!glb_buffer_view(json, pos_bv, &pos_bvoff, &pos_stride)) continue;
+            if (!glb_buffer_view(json, idx_bv, &idx_bvoff, &idx_stride)) continue;
+            if (pos_stride == 0) pos_stride = 12;
+            if (idx_stride == 0) idx_stride = isz;
+            if (pos_bvoff < 0 || pos_aoff < 0 || idx_bvoff < 0 || idx_aoff < 0) continue;
+            int pos_off = pos_bvoff + pos_aoff, idx_off = idx_bvoff + idx_aoff;
+            if (pos_off < 0 || idx_off < 0) continue; /* int overflow guard */
+            if (!glb_range_ok(pos_off, pos_cnt, pos_stride, 12, bin_len)) continue;
+            if (!glb_range_ok(idx_off, idx_cnt, idx_stride, isz, bin_len)) continue;
+            int uv_off = -1, uv_cnt = 0, uv_stride = 8;
+            if (uv_acc >= 0) {
+                int uv_bv, uv_aoff, uv_comp, uv_bvoff, uv_bvstride;
+                if (glb_accessor(json, uv_acc, &uv_bv, &uv_cnt, &uv_aoff, &uv_comp) &&
+                    uv_comp == 5126 && uv_cnt > 0 && uv_cnt <= 200000 &&
+                    glb_buffer_view(json, uv_bv, &uv_bvoff, &uv_bvstride) &&
+                    uv_bvoff >= 0 && uv_aoff >= 0) {
+                    if (uv_bvstride) uv_stride = uv_bvstride;
+                    int cand = uv_bvoff + uv_aoff;
+                    if (cand >= 0 && glb_range_ok(cand, uv_cnt, uv_stride, 8, bin_len))
+                        uv_off = cand;
+                }
+                if (uv_off < 0) uv_cnt = 0;
+            }
+            if (vcount + (size_t)pos_cnt > vcap) {
+                size_t ncap = (vcount + (size_t)pos_cnt) * 2 + 64;
+                float *nv = (float *)realloc(verts, ncap * GL_VERT_STRIDE * sizeof(float));
+                if (!nv) continue;
+                verts = nv; vcap = ncap;
+            }
+            if (icount + (size_t)idx_cnt > icap) {
+                size_t ncap = (icount + (size_t)idx_cnt) * 2 + 64;
+                uint16_t *ni = (uint16_t *)realloc(indices, ncap * sizeof(uint16_t));
+                if (!ni) continue;
+                indices = ni; icap = ncap;
+            }
+            size_t base = vcount;
+            for (int i = 0; i < pos_cnt; i++) {
+                float xyz[3];
+                memcpy(xyz, bin + pos_off + (size_t)i * (size_t)pos_stride, 12);
+                float x = glb_finite_or(xyz[0], 0), y = glb_finite_or(xyz[1], 0),
+                      z = glb_finite_or(xyz[2], 0);
+                float *v = verts + (vcount + (size_t)i) * GL_VERT_STRIDE;
+                v[0] = glb_finite_or(m[0]*x + m[4]*y + m[8]*z + m[12], 0);
+                v[1] = glb_finite_or(m[1]*x + m[5]*y + m[9]*z + m[13], 0);
+                v[2] = glb_finite_or(m[2]*x + m[6]*y + m[10]*z + m[14], 0);
+                v[3] = v[4] = v[5] = 0;
+                if (uv_off >= 0 && i < uv_cnt) {
+                    float uv[2];
+                    memcpy(uv, bin + uv_off + (size_t)i * (size_t)uv_stride, 8);
+                    v[6] = glb_finite_or(uv[0], -1.0f);
+                    v[7] = glb_finite_or(uv[1], -1.0f);
+                } else { v[6] = -1.0f; v[7] = -1.0f; }
+                v[8] = mat_col[0]; v[9] = mat_col[1]; v[10] = mat_col[2];
+            }
+            vcount += (size_t)pos_cnt;
+            for (int i = 0; i + 2 < idx_cnt; i += 3) {
+                uint32_t ix[3];
+                int ok = 1;
+                for (int k = 0; k < 3; k++) {
+                    const uint8_t *ip = bin + idx_off + (size_t)(i + k) * (size_t)idx_stride;
+                    ix[k] = isz == 4 ? (uint32_t)ip[0] | ((uint32_t)ip[1] << 8) |
+                                       ((uint32_t)ip[2] << 16) | ((uint32_t)ip[3] << 24)
+                          : isz == 2 ? (uint32_t)ip[0] | ((uint32_t)ip[1] << 8)
+                          : (uint32_t)ip[0];
+                    if (ix[k] >= (uint32_t)pos_cnt) ok = 0;
+                }
+                if (!ok) continue; /* drop corrupt triangle, keep the rest */
+                indices[icount++] = (uint16_t)(base + ix[0]);
+                indices[icount++] = (uint16_t)(base + ix[1]);
+                indices[icount++] = (uint16_t)(base + ix[2]);
+            }
+        }
+    }
+    if (!verts || !indices || vcount == 0 || icount == 0) {
+        free(verts); free(indices);
+        return 0;
+    }
+    /* normalize bounds to ~2 units, centered */
+    float mn[3] = {1e9f,1e9f,1e9f}, mx[3] = {-1e9f,-1e9f,-1e9f};
+    for (size_t i = 0; i < vcount; i++) for (int a = 0; a < 3; a++) {
+        float c = verts[i*GL_VERT_STRIDE+a]; if (c < mn[a]) mn[a] = c; if (c > mx[a]) mx[a] = c; }
+    float ext = 0; for (int a = 0; a < 3; a++) if (mx[a]-mn[a] > ext) ext = mx[a]-mn[a];
+    float nsc = ext > 0 ? 2.0f / ext : 1.0f;
+    for (size_t i = 0; i < vcount; i++) for (int a = 0; a < 3; a++)
+        verts[i*GL_VERT_STRIDE+a] = (verts[i*GL_VERT_STRIDE+a] - (mn[a]+mx[a])*0.5f) * nsc;
+    for (size_t i = 0; i + 2 < icount; i += 3) {
+        uint16_t i0 = indices[i], i1 = indices[i+1], i2 = indices[i+2];
+        float ax = verts[i1*GL_VERT_STRIDE]-verts[i0*GL_VERT_STRIDE], ay = verts[i1*GL_VERT_STRIDE+1]-verts[i0*GL_VERT_STRIDE+1], az = verts[i1*GL_VERT_STRIDE+2]-verts[i0*GL_VERT_STRIDE+2];
+        float bx = verts[i2*GL_VERT_STRIDE]-verts[i0*GL_VERT_STRIDE], by = verts[i2*GL_VERT_STRIDE+1]-verts[i0*GL_VERT_STRIDE+1], bz = verts[i2*GL_VERT_STRIDE+2]-verts[i0*GL_VERT_STRIDE+2];
+        float nx = ay*bz-az*by, ny = az*bx-ax*bz, nz = ax*by-ay*bx;
+        verts[i0*GL_VERT_STRIDE+3]+=nx; verts[i0*GL_VERT_STRIDE+4]+=ny; verts[i0*GL_VERT_STRIDE+5]+=nz;
+        verts[i1*GL_VERT_STRIDE+3]+=nx; verts[i1*GL_VERT_STRIDE+4]+=ny; verts[i1*GL_VERT_STRIDE+5]+=nz;
+        verts[i2*GL_VERT_STRIDE+3]+=nx; verts[i2*GL_VERT_STRIDE+4]+=ny; verts[i2*GL_VERT_STRIDE+5]+=nz;
+    }
+    *out_verts = verts; *out_vcount = vcount;
+    *out_idx = indices; *out_icount = icount;
+    return 1;
+}
+/* GLB_PARSE_END */
 
 static const char *DEFAULT_VERT_GLSL =
     "#version 300 es\n"
     "layout(location = 0) in vec3 a_pos;\n"
     "layout(location = 1) in vec3 a_norm;\n"
+    "layout(location = 2) in vec2 a_uv;\n"
+    "layout(location = 3) in vec3 a_col;\n"
     "uniform mat4 u_mvp;\n"
     "uniform mat4 u_model;\n"
     "uniform float u_time;\n"
+    "uniform vec3 u_impact_pos;\n"
+    "uniform float u_impact_time;\n"
+    "uniform float u_impact_on;\n"
     "out vec3 v_norm;\n"
     "out vec3 v_pos;\n"
     "out vec3 v_world;\n"
+    "out vec2 v_uv;\n"
+    "out vec3 v_col;\n"
     "void main() {\n"
     "    v_norm = a_norm;\n"
-    "    v_pos = a_pos;\n"
-    "    v_world = (u_model * vec4(a_pos, 1.0)).xyz;\n"
-    "    gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
+    "    v_uv = a_uv;\n"
+    "    v_col = a_col;\n"
+    "    vec3 impP = a_pos;\n"
+    "    if (u_impact_on > 0.5 && u_impact_time < 1.2) {\n"
+    "        float impD = distance(a_pos, u_impact_pos);\n"
+    "        float impQ = (impD - u_impact_time * 2.2) * 3.0;\n"
+    "        float impWave = exp(-impQ * impQ);\n"
+    "        float impFade = 1.0 - u_impact_time / 1.2;\n"
+    "        impP += a_norm * impWave * impFade * impFade * 0.06;\n"
+    "    }\n"
+    "    v_pos = impP;\n"
+    "    v_world = (u_model * vec4(impP, 1.0)).xyz;\n"
+    "    gl_Position = u_mvp * vec4(impP, 1.0);\n"
     "}\n";
 
 /* u_kind: 0 lit mesh, 1 terrain (biome palette+noise+slope), 2 emissive.
@@ -632,6 +1025,8 @@ static const char *DEFAULT_FRAG_GLSL =
     "in vec3 v_norm;\n"
     "in vec3 v_pos;\n"
     "in vec3 v_world;\n"
+    "in vec2 v_uv;\n"
+    "in vec3 v_col;\n"
     "uniform float u_time;\n"
     "uniform vec2 u_res;\n"
     "uniform vec3 u_tint;\n"
@@ -643,6 +1038,12 @@ static const char *DEFAULT_FRAG_GLSL =
     "uniform sampler2D u_tex;\n"
     "uniform float u_texOn;\n"
     "uniform float u_fog;\n"
+    "uniform float u_water;\n"
+    "uniform float u_gravity;\n"
+    "uniform float u_aurora;\n"
+    "uniform vec3 u_impact_pos;\n"
+    "uniform float u_impact_time;\n"
+    "uniform float u_impact_on;\n"
     "out vec4 fragColor;\n"
     "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }\n"
     "float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
@@ -653,7 +1054,7 @@ static const char *DEFAULT_FRAG_GLSL =
     "        vec3 zen = vec3(0.008,0.016,0.045);\n"
     "        vec3 col = mix(u_atmo * 1.25, zen, smoothstep(0.50, 0.96, uv.y));\n"
     "        col = mix(u_ground * 0.38 + u_atmo * 0.35, col, smoothstep(0.30, 0.52, uv.y));\n"
-    "        float horizon = exp(-abs(uv.y - 0.52) * 9.0);\n"
+    "        float horizon = exp(-abs(uv.y - 0.52) * (11.0 - 3.0 * u_gravity));\n"
     "        col += u_atmo * 0.85 * horizon;\n"
     "        float sun = pow(max(0.0, 1.0 - length((uv - vec2(0.72,0.70)) * vec2(1.0,1.7))), 6.0);\n"
     "        col += vec3(1.0,0.82,0.55) * sun * 0.55;\n"
@@ -663,6 +1064,11 @@ static const char *DEFAULT_FRAG_GLSL =
     "        if (h > 0.997) col += vec3(0.9) * starFade * (0.5 + 0.5 * sin(u_time * 2.0 + h * 40.0));\n"
     "        float neb = sin(uv.x * 6.0 + u_time * 0.02) * sin(uv.y * 5.0 - u_time * 0.015);\n"
     "        col += vec3(0.03, 0.01, 0.06) * max(neb, 0.0) * starFade;\n"
+    "        float aurBand = smoothstep(0.58, 0.74, uv.y) * (1.0 - smoothstep(0.88, 1.0, uv.y));\n"
+    "        float aurWave = 0.5 + 0.5 * sin(uv.x * 22.0 + sin(uv.x * 7.0 - u_time * 0.35) * 2.4 + u_time * 0.22);\n"
+    "        float aurRay = 0.55 + 0.45 * sin(uv.x * 90.0 + u_time * 0.6);\n"
+    "        vec3 aurCol = mix(vec3(0.10, 0.85, 0.45), vec3(0.45, 0.20, 0.85), uv.y);\n"
+    "        col += aurCol * (aurBand * aurWave * aurRay * u_aurora * 0.55);\n"
     "        fragColor = vec4(col, 1.0); return;\n"
     "    }\n"
     "    vec3 n = normalize(v_norm);\n"
@@ -689,15 +1095,38 @@ static const char *DEFAULT_FRAG_GLSL =
         "        base = mix(base, base * vec3(1.25,1.05,0.62), smoothstep(0.58,0.78,patchN) * 0.80);\n"
         "        base = mix(base, base * vec3(0.55,0.85,0.70), (1.0 - smoothstep(0.22,0.42,patchN)) * 0.65);\n"
     "        float detail = vnoise(v_world.xz * 6.0) * 0.5 + vnoise(v_world.xz * 18.0) * 0.5;\n"
-    "        vec3 texc = texture(u_tex, v_world.xz * 0.045).rgb;\n"
+    "        vec2 tuv = v_uv.x >= 0.0 ? v_uv : v_world.xz * 0.045;\n"
+    "        vec3 texc = texture(u_tex, tuv).rgb;\n"
     "        base = mix(base, texc * (0.45 + 0.85 * nz), u_texOn * 0.62);\n"
-    "        col = base * (0.72 + 0.55 * detail) * (0.22 + 0.36 * hemi + 0.74 * diff) + spec * 0.06;\n"
+        "        float wl = 0.34 * u_water;\n"
+        "        float wmask = step(0.001, u_water) * (1.0 - smoothstep(wl - 0.015, wl + 0.015, hn));\n"
+        "        float ripple = vnoise(v_world.xz * 2.6 + vec2(u_time * 0.35, u_time * 0.22) * sqrt(max(u_gravity, 0.01))) * 0.6"
+        " + vnoise(v_world.xz * 7.0 - vec2(u_time * 0.5, 0.0)) * 0.4;\n"
+        "        vec3 waterC = mix(vec3(0.015, 0.10, 0.24), vec3(0.10, 0.45, 0.55),"
+        " clamp(hn / max(wl, 0.001), 0.0, 1.0));\n"
+        "        waterC += vec3(0.35, 0.45, 0.45) * pow(ripple, 6.0);\n"
+        "        base = mix(base, waterC, wmask);\n"
+        "        float foamBand = clamp(1.0 - abs(hn - wl) / 0.030, 0.0, 1.0) * step(0.001, u_water);\n"
+        "        float foam = foamBand * (0.45 + 0.55 * vnoise(v_world.xz * 9.0 + u_time * 0.6));\n"
+        "        base = mix(base, vec3(0.92, 0.96, 0.97), foam * 0.55);\n"
+        "        col = base * (0.72 + 0.55 * detail) * (0.22 + 0.36 * hemi + 0.74 * diff)"
+        " + spec * (0.06 + wmask * 0.55);\n"
     "    } else {\n"
+    "        if (v_col.r >= 0.0) { vec3 matc = pow(clamp(v_col, 0.0, 1.0), vec3(0.4545));\n"
+    "            base = mix(u_tint, matc * 1.30, 0.82); }\n"
+    "        if (v_uv.x >= 0.0) { vec2 pg = abs(fract(v_uv * 6.0) - 0.5);\n"
+    "            float panel = smoothstep(0.46, 0.50, max(pg.x, pg.y));\n"
+    "            base *= 1.0 - panel * 0.16; }\n"
     "        col = base * (0.16 + 0.30 * hemi + 0.62 * diff) + spec * 0.26\n"
     "            + rim * vec3(0.30, 0.52, 0.72) * 0.42;\n"
     "    }\n"
+    "    if (u_impact_on > 0.5 && u_impact_time < 1.2) {\n"
+    "        float impD = distance(v_pos, u_impact_pos);\n"
+    "        float impGlow = exp(-impD * impD * 2.0) * exp(-u_impact_time * 3.0);\n"
+    "        col += vec3(1.0, 0.45, 0.15) * impGlow * 0.8;\n"
+    "    }\n"
     "    float dist = length(v_world - u_cam);\n"
-    "    float fogF = (1.0 - exp(-dist * u_fog)) * (u_kind > 1.5 ? 0.30 : (u_kind > 0.5 ? 0.55 : 0.80));\n"
+    "    float fogF = (1.0 - exp(-dist * u_fog * (0.75 + 0.25 * u_gravity))) * (u_kind > 1.5 ? 0.30 : (u_kind > 0.5 ? 0.55 : 0.80));\n"
     "    col = mix(col, u_atmo * 1.18 + vec3(0.015), fogF);\n"
     "    fragColor = vec4(col, 1.0);\n"
     "}\n";
@@ -708,7 +1137,7 @@ static const char *DEFAULT_FRAG_GLSL =
 static const char *FALLBACK_FRAG_GLSL =
     "#version 300 es\n"
     "precision highp float;\n"
-    "in vec3 v_norm; in vec3 v_pos; in vec3 v_world;\n"
+    "in vec3 v_norm; in vec3 v_pos; in vec3 v_world; in vec2 v_uv; in vec3 v_col;\n"
     "uniform vec3 u_tint; uniform float u_sky; uniform vec3 u_atmo;\n"
     "uniform vec3 u_ground; uniform vec2 u_res; uniform float u_kind;\n"
     "out vec4 fragColor;\n"
@@ -825,6 +1254,26 @@ static void mat4_model(float *m, float rx, float ry, float rz, float s) {
     m[10] = (cy * cx) * s;
 }
 
+/* Conservative sphere-vs-frustum test (Gribb-Hartmann planes from the
+   column-major view-projection). Radius is generous (mesh extents are
+   normalized, terrain/cloud instances are huge) so nothing visible is
+   culled; it only skips draw calls fully outside the view. */
+static int gl_sphere_visible(const float *vp, float x, float y, float z, float r) {
+    for (int pl = 0; pl < 6; pl++) {
+        int axis = pl >> 1;              /* 0=x 1=y 2=z */
+        float sign = (pl & 1) ? -1.0f : 1.0f;
+        /* plane = row3 +/- row<axis>; row i = vp[i],vp[4+i],vp[8+i],vp[12+i] */
+        float a = vp[3] + sign * vp[axis];
+        float b = vp[7] + sign * vp[4 + axis];
+        float c = vp[11] + sign * vp[8 + axis];
+        float d = vp[15] + sign * vp[12 + axis];
+        float len = sqrtf(a * a + b * b + c * c);
+        if (len < 1e-6f) continue;
+        if ((a * x + b * y + c * z + d) / len < -r) return 0;
+    }
+    return 1;
+}
+
 static void *gl_render_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&g_win_mutex);
@@ -891,14 +1340,32 @@ static void *gl_render_thread(void *arg) {
         return NULL;
     }
 
-    /* Build indexed 3D cube VAO/VBO/IBO (pos + normal) */
+    /* Build indexed 3D cube VAO/VBO/IBO (stride 11, uv/col sentinel) */
     const float cube_verts[] = {
-        /* +Z */ -1,-1, 1, 0,0,1,   1,-1, 1, 0,0,1,   1, 1, 1, 0,0,1,  -1, 1, 1, 0,0,1,
-        /* -Z */  1,-1,-1, 0,0,-1, -1,-1,-1, 0,0,-1, -1, 1,-1, 0,0,-1,  1, 1,-1, 0,0,-1,
-        /* +X */  1,-1, 1, 1,0,0,   1,-1,-1, 1,0,0,   1, 1,-1, 1,0,0,   1, 1, 1, 1,0,0,
-        /* -X */ -1,-1,-1,-1,0,0,  -1,-1, 1,-1,0,0,  -1, 1, 1,-1,0,0,  -1, 1,-1,-1,0,0,
-        /* +Y */ -1, 1, 1, 0,1,0,   1, 1, 1, 0,1,0,   1, 1,-1, 0,1,0,  -1, 1,-1, 0,1,0,
-        /* -Y */ -1,-1,-1, 0,-1,0,  1,-1,-1, 0,-1,0,  1,-1, 1, 0,-1,0, -1,-1, 1, 0,-1,0,
+        -1, -1, 1, 0, 0, 1, -1, -1, -1, -1, -1,
+        1, -1, 1, 0, 0, 1, -1, -1, -1, -1, -1,
+        1, 1, 1, 0, 0, 1, -1, -1, -1, -1, -1,
+        -1, 1, 1, 0, 0, 1, -1, -1, -1, -1, -1,
+        1, -1, -1, 0, 0, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, 0, 0, -1, -1, -1, -1, -1, -1,
+        -1, 1, -1, 0, 0, -1, -1, -1, -1, -1, -1,
+        1, 1, -1, 0, 0, -1, -1, -1, -1, -1, -1,
+        1, -1, 1, 1, 0, 0, -1, -1, -1, -1, -1,
+        1, -1, -1, 1, 0, 0, -1, -1, -1, -1, -1,
+        1, 1, -1, 1, 0, 0, -1, -1, -1, -1, -1,
+        1, 1, 1, 1, 0, 0, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, 0, 0, -1, -1, -1, -1, -1,
+        -1, -1, 1, -1, 0, 0, -1, -1, -1, -1, -1,
+        -1, 1, 1, -1, 0, 0, -1, -1, -1, -1, -1,
+        -1, 1, -1, -1, 0, 0, -1, -1, -1, -1, -1,
+        -1, 1, 1, 0, 1, 0, -1, -1, -1, -1, -1,
+        1, 1, 1, 0, 1, 0, -1, -1, -1, -1, -1,
+        1, 1, -1, 0, 1, 0, -1, -1, -1, -1, -1,
+        -1, 1, -1, 0, 1, 0, -1, -1, -1, -1, -1,
+        -1, -1, -1, 0, -1, 0, -1, -1, -1, -1, -1,
+        1, -1, -1, 0, -1, 0, -1, -1, -1, -1, -1,
+        1, -1, 1, 0, -1, 0, -1, -1, -1, -1, -1,
+        -1, -1, 1, 0, -1, 0, -1, -1, -1, -1, -1
     };
     const uint16_t cube_idx[] = {
          0, 1, 2,  2, 3, 0,   4, 5, 6,  6, 7, 4,   8, 9,10, 10,11, 8,
@@ -914,22 +1381,34 @@ static void *gl_render_thread(void *arg) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(cube_idx), cube_idx, GL_STATIC_DRAW);
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)0);
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(6 * sizeof(float)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(8 * sizeof(float)));
     glBindVertexArray(0);
     /* Dedicated fullscreen sky triangle (was reusing ship indices: diagonal split). */
     GLuint sky_vao = 0, sky_vbo = 0;
     {
-        float sky_verts[] = {-1,-1,0, 0,0,1,  3,-1,0, 0,0,1,  -1,3,0, 0,0,1};
+        float sky_verts[] = {
+        -1, -1, 0, 0, 0, 1, -1, -1, -1, -1, -1,
+        3, -1, 0, 0, 0, 1, -1, -1, -1, -1, -1,
+        -1, 3, 0, 0, 0, 1, -1, -1, -1, -1, -1
+    };
         glGenVertexArrays(1, &sky_vao); glGenBuffers(1, &sky_vbo);
         glBindVertexArray(sky_vao);
         glBindBuffer(GL_ARRAY_BUFFER, sky_vbo);
         glBufferData(GL_ARRAY_BUFFER, sizeof(sky_verts), sky_verts, GL_STATIC_DRAW);
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)0);
         glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(3 * sizeof(float)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(6 * sizeof(float)));
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, GL_VERT_STRIDE * sizeof(float), (void *)(8 * sizeof(float)));
         glBindVertexArray(0);
     }
 
@@ -952,6 +1431,8 @@ static void *gl_render_thread(void *arg) {
     glEnable(GL_DEPTH_TEST);
 
     float t = 0.0f;
+    float *inst_buf = NULL; int inst_buf_cap = 0; /* reused snapshot, no per-frame malloc */
+    float cull_log_t = 0.0f; int cull_drawn = 0, cull_culled = 0;
     struct timespec prev_ts;
     clock_gettime(CLOCK_MONOTONIC, &prev_ts);
     while (g_gl_running) {
@@ -969,7 +1450,7 @@ static void *gl_render_thread(void *arg) {
                 glBindVertexArray(vao);
                 glBindBuffer(GL_ARRAY_BUFFER, vbo);
                 glBufferData(GL_ARRAY_BUFFER,
-                             (GLsizeiptr)(g_gl_mesh_vert_count * 6 * sizeof(float)),
+                             (GLsizeiptr)(g_gl_mesh_vert_count * GL_VERT_STRIDE * sizeof(float)),
                              g_gl_mesh_verts, GL_DYNAMIC_DRAW);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
                 glBufferData(GL_ELEMENT_ARRAY_BUFFER,
@@ -988,11 +1469,13 @@ static void *gl_render_thread(void *arg) {
                 if (!slot_vao[si]) { glGenVertexArrays(1,&slot_vao[si]); glGenBuffers(1,&slot_vbo[si]); glGenBuffers(1,&slot_ibo[si]); }
                 glBindVertexArray(slot_vao[si]);
                 glBindBuffer(GL_ARRAY_BUFFER, slot_vbo[si]);
-                glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_slot_vcount[si]*6*sizeof(float)),g_slot_verts[si],GL_DYNAMIC_DRAW);
+                glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(g_slot_vcount[si]*GL_VERT_STRIDE*sizeof(float)),g_slot_verts[si],GL_DYNAMIC_DRAW);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, slot_ibo[si]);
                 glBufferData(GL_ELEMENT_ARRAY_BUFFER,(GLsizeiptr)(g_slot_icount[si]*sizeof(uint16_t)),g_slot_idx[si],GL_DYNAMIC_DRAW);
-                glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,6*sizeof(float),(void*)0);
-                glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,6*sizeof(float),(void*)(3*sizeof(float)));
+                glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)0);
+                glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)(3*sizeof(float)));
+                glEnableVertexAttribArray(2); glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)(6*sizeof(float)));
+                glEnableVertexAttribArray(3); glVertexAttribPointer(3,3,GL_FLOAT,GL_FALSE,GL_VERT_STRIDE*sizeof(float),(void*)(8*sizeof(float)));
                 glBindVertexArray(0);
                 slot_idx_count[si] = (GLsizei)g_slot_icount[si];
             }
@@ -1063,39 +1546,57 @@ static void *gl_render_thread(void *arg) {
                 if (px) free(px);
             }
             if (terrain_tex) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, terrain_tex); }
-            { GLint u_tex = glGetUniformLocation(prog, "u_tex");
-              GLint u_texOn = glGetUniformLocation(prog, "u_texOn");
-              GLint u_fog = glGetUniformLocation(prog, "u_fog");
-              if (u_tex >= 0) glUniform1i(u_tex, 0);
-              if (u_texOn >= 0) glUniform1f(u_texOn, terrain_tex ? 1.0f : 0.0f);
-              if (u_fog >= 0) glUniform1f(u_fog, g_gl_fog); }
-            GLint u_mvp = glGetUniformLocation(prog, "u_mvp");
-            GLint u_time = glGetUniformLocation(prog, "u_time");
-            GLint u_res = glGetUniformLocation(prog, "u_res");
-            GLint u_tint = glGetUniformLocation(prog, "u_tint");
-            GLint u_sky = glGetUniformLocation(prog, "u_sky");
-            GLint u_atmo = glGetUniformLocation(prog, "u_atmo");
-            GLint u_ground = glGetUniformLocation(prog, "u_ground");
-            GLint u_cam = glGetUniformLocation(prog, "u_cam");
-            GLint u_kind = glGetUniformLocation(prog, "u_kind");
-            GLint u_model = glGetUniformLocation(prog, "u_model");
-            GLint u_imp_pos = glGetUniformLocation(prog, "u_impact_pos");
-            GLint u_imp_age = glGetUniformLocation(prog, "u_impact_time");
+            /* Uniform locations cached per program (was ~14 driver
+               lookups every frame); refreshed only when prog changes. */
+            static GLuint u_prog_cached = 0;
+            static GLint u_tex, u_texOn, u_fog, u_water, u_gravity, u_aurora, u_mvp, u_time, u_res, u_tint,
+                         u_sky, u_atmo, u_ground, u_cam, u_kind, u_model,
+                         u_imp_pos, u_imp_age, u_imp_on;
+            if (u_prog_cached != prog) {
+                u_prog_cached = prog;
+                u_tex = glGetUniformLocation(prog, "u_tex");
+                u_texOn = glGetUniformLocation(prog, "u_texOn");
+                u_fog = glGetUniformLocation(prog, "u_fog");
+                u_water = glGetUniformLocation(prog, "u_water");
+                u_gravity = glGetUniformLocation(prog, "u_gravity");
+                u_aurora = glGetUniformLocation(prog, "u_aurora");
+                u_mvp = glGetUniformLocation(prog, "u_mvp");
+                u_time = glGetUniformLocation(prog, "u_time");
+                u_res = glGetUniformLocation(prog, "u_res");
+                u_tint = glGetUniformLocation(prog, "u_tint");
+                u_sky = glGetUniformLocation(prog, "u_sky");
+                u_atmo = glGetUniformLocation(prog, "u_atmo");
+                u_ground = glGetUniformLocation(prog, "u_ground");
+                u_cam = glGetUniformLocation(prog, "u_cam");
+                u_kind = glGetUniformLocation(prog, "u_kind");
+                u_model = glGetUniformLocation(prog, "u_model");
+                u_imp_pos = glGetUniformLocation(prog, "u_impact_pos");
+                u_imp_age = glGetUniformLocation(prog, "u_impact_time");
+                u_imp_on = glGetUniformLocation(prog, "u_impact_on");
+            }
+            if (u_tex >= 0) glUniform1i(u_tex, 0);
+            if (u_texOn >= 0) glUniform1f(u_texOn, terrain_tex ? 1.0f : 0.0f);
+            if (u_fog >= 0) glUniform1f(u_fog, g_gl_fog);
+            if (u_water >= 0) glUniform1f(u_water, g_gl_water);
+            if (u_gravity >= 0) glUniform1f(u_gravity, g_gl_gravity);
+            if (u_aurora >= 0) glUniform1f(u_aurora, g_gl_aurora);
             float imp_x, imp_y, imp_z, imp_age;
             int inst_cnt;
             float *inst_local = NULL;
             pthread_mutex_lock(&g_gl_state_mutex);
             imp_x = g_gl_impact_pos[0]; imp_y = g_gl_impact_pos[1]; imp_z = g_gl_impact_pos[2];
             imp_age = g_gl_impact_age;
-            g_gl_impact_age += 0.0166f;
+            if (g_gl_impact_age < 10.0f) g_gl_impact_age += dt; /* real dt, capped: no float drift */
             inst_cnt = g_gl_instance_count;
             if (inst_cnt > 0 && g_gl_instances) {
-                inst_local = (float *)malloc((size_t)inst_cnt * 8 * sizeof(float));
-                if (inst_local) {
-                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 8 * sizeof(float));
-                } else {
-                    inst_cnt = 0;
+                if (inst_cnt > inst_buf_cap) {
+                    float *nb = (float *)realloc(inst_buf, (size_t)inst_cnt * 8 * sizeof(float));
+                    if (nb) { inst_buf = nb; inst_buf_cap = inst_cnt; }
                 }
+                if (inst_cnt <= inst_buf_cap) {
+                    inst_local = inst_buf;
+                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 8 * sizeof(float));
+                } else inst_cnt = 0;
             }
             pthread_mutex_unlock(&g_gl_state_mutex);
 
@@ -1105,6 +1606,7 @@ static void *gl_render_thread(void *arg) {
             if (u_imp_pos >= 0) glUniform3f(u_imp_pos, imp_x, imp_y, imp_z);
             if (u_imp_age >= 0) glUniform1f(u_imp_age, imp_age);
 
+            if (u_imp_on >= 0) glUniform1f(u_imp_on, 0.0f); /* sky/instances: no ripple */
             if (u_sky >= 0) glUniform1f(u_sky, 1.0f);
             if (u_atmo >= 0) glUniform3f(u_atmo, g_gl_atmo[0], g_gl_atmo[1], g_gl_atmo[2]);
             if (u_ground >= 0) glUniform3f(u_ground, g_gl_ground[0], g_gl_ground[1], g_gl_ground[2]);
@@ -1122,8 +1624,11 @@ static void *gl_render_thread(void *arg) {
             if (u_kind >= 0) glUniform1f(u_kind, 0.0f);
             if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
             if (u_tint >= 0) glUniform3f(u_tint, 0.44f, 0.50f, 0.58f);
+            if (u_imp_on >= 0) glUniform1f(u_imp_on, 1.0f); /* primary mesh only */
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
+            if (u_imp_on >= 0) glUniform1f(u_imp_on, 0.0f);
+            int last_tint_bucket = -999, last_kind = -999, bound_slot = 0;
             for (int ii = 0; ii < inst_cnt; ii++) {
                 float ix = inst_local[ii * 8 + 0];
                 float iy = inst_local[ii * 8 + 1];
@@ -1132,7 +1637,15 @@ static void *gl_render_thread(void *arg) {
                 float tint = inst_local[ii * 8 + 4];
                 float iyaw = inst_local[ii * 8 + 5];
                 float ipitch = inst_local[ii * 8 + 6];
-                if (u_tint >= 0) {
+                /* Frustum cull fully-offscreen instances (radius generous:
+                   normalized mesh ~1 unit x scale, plus margin). */
+                if (!gl_sphere_visible(vp, ix, iy, iz, fabsf(is) * 3.0f + 0.5f)) {
+                    cull_culled++; continue;
+                }
+                cull_drawn++;
+                int tint_bucket = (int)(tint + 0.5f);
+                if (u_tint >= 0 && tint_bucket != last_tint_bucket) {
+                    last_tint_bucket = tint_bucket;
                     if (tint < 0.5f) glUniform3f(u_tint, 0.88f, 0.15f, 0.12f);
                     else if (tint < 1.5f) glUniform3f(u_tint, 0.10f, 0.65f, 0.85f);
                     else if (tint < 2.5f) glUniform3f(u_tint, 0.38f, 0.34f, 0.30f);
@@ -1144,9 +1657,10 @@ static void *gl_render_thread(void *arg) {
                     else if (tint < 8.5f) glUniform3f(u_tint, 0.30f, 0.48f, 0.34f);
                     else glUniform3f(u_tint, 0.62f, 0.66f, 0.72f); /* 9 cloud */
                 }
-                if (u_kind >= 0) glUniform1f(u_kind,
-                    tint > 8.5f ? 2.0f : tint > 7.5f ? 1.0f :
-                    ((tint > 2.5f && tint < 4.5f) || (tint > 6.5f && tint < 7.5f)) ? 2.0f : 0.0f);
+                { int kind_i = tint > 8.5f ? 2 : tint > 7.5f ? 1 :
+                    ((tint > 2.5f && tint < 4.5f) || (tint > 6.5f && tint < 7.5f)) ? 2 : 0;
+                  if (u_kind >= 0 && kind_i != last_kind) {
+                      last_kind = kind_i; glUniform1f(u_kind, (float)kind_i); } }
                 float imodel[16], imvp[16];
                 if (iyaw > 900.0f) mat4_model(imodel, t * 1.3f + (float)ii, t * 0.9f + (float)ii * 0.7f, 0.0f, is);
                 else mat4_model(imodel, ipitch, iyaw, 0.0f, is);
@@ -1156,13 +1670,20 @@ static void *gl_render_thread(void *arg) {
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, imvp);
                 int islot = (int)(inst_local[ii * 8 + 7] + 0.5f);
                 if (islot > 0 && islot < GL_MAX_SLOTS && slot_vao[islot] && slot_idx_count[islot] > 0) {
-                    glBindVertexArray(slot_vao[islot]);
+                    if (bound_slot != islot) { glBindVertexArray(slot_vao[islot]); bound_slot = islot; }
                     glDrawElements(GL_TRIANGLES, slot_idx_count[islot], GL_UNSIGNED_SHORT, 0);
-                    glBindVertexArray(vao);
-                } else glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
+                } else {
+                    if (bound_slot != 0) { glBindVertexArray(vao); bound_slot = 0; }
+                    glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
+                }
             }
-            if (inst_local) free(inst_local);
             glBindVertexArray(0);
+            if (t - cull_log_t >= 5.0f) {
+                cull_log_t = t;
+                __android_log_print(ANDROID_LOG_INFO, "GameLoaderGL",
+                    "instances drawn=%d culled=%d (5s window)", cull_drawn, cull_culled);
+                cull_drawn = 0; cull_culled = 0;
+            }
         }
 
         if (!eglSwapBuffers(display, surface)) {
@@ -1187,6 +1708,7 @@ static void *gl_render_thread(void *arg) {
         }
     }
 
+    if (inst_buf) free(inst_buf);
     if (prog) glDeleteProgram(prog);
     if (vao) glDeleteVertexArrays(1, &vao);
     if (vbo) glDeleteBuffers(1, &vbo);
@@ -1306,7 +1828,7 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
 JNIEXPORT void JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
     JNIEnv *env, jobject thiz, jfloat r, jfloat g, jfloat b,
-    jfloat gr, jfloat gg, jfloat gb, jfloat fog
+    jfloat gr, jfloat gg, jfloat gb, jfloat fog, jfloat water, jfloat gravity, jfloat aurora
 ) {
     (void)env; (void)thiz;
     pthread_mutex_lock(&g_gl_state_mutex);
@@ -1315,6 +1837,9 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
     if (isfinite(gr)) g_gl_ground[0] = gr; if (isfinite(gg)) g_gl_ground[1] = gg;
     if (isfinite(gb)) g_gl_ground[2] = gb;
     if (isfinite(fog)) g_gl_fog = fog < 0.002f ? 0.002f : (fog > 0.08f ? 0.08f : fog);
+    if (isfinite(water)) g_gl_water = water < 0.0f ? 0.0f : (water > 1.0f ? 1.0f : water);
+    if (isfinite(gravity)) g_gl_gravity = gravity < 0.2f ? 0.2f : (gravity > 3.0f ? 3.0f : gravity);
+    if (isfinite(aurora)) g_gl_aurora = aurora < 0.0f ? 0.0f : (aurora > 1.0f ? 1.0f : aurora);
     pthread_mutex_unlock(&g_gl_state_mutex);
 }
 
@@ -1364,16 +1889,16 @@ Java_com_cancode_gameloader_MainActivity_nativeLoadGlMesh(
         uint32_t clen = ch[0], ctype = ch[1];
         if (clen == 0 || clen > 16U * 1024U * 1024U) break;
         if (ctype == 0x4E4F534AU) { /* JSON */
-            json_buf = (char *)malloc(clen + 1);
+            free(json_buf); json_buf = (char *)malloc(clen + 1);
             if (!json_buf || fread(json_buf, 1, clen, fp) != clen) { free(json_buf); json_buf = NULL; break; }
             json_buf[clen] = '\0';
             json_len = clen;
         } else if (ctype == 0x004E4942U) { /* BIN */
-            bin_buf = (uint8_t *)malloc(clen);
+            free(bin_buf); bin_buf = (uint8_t *)malloc(clen);
             if (!bin_buf || fread(bin_buf, 1, clen, fp) != clen) { free(bin_buf); bin_buf = NULL; break; }
             bin_len = clen;
         } else {
-            fseek(fp, (long)clen, SEEK_CUR);
+            if (fseek(fp, (long)clen, SEEK_CUR) != 0) break;
         }
     }
     fclose(fp);
@@ -1383,90 +1908,15 @@ Java_com_cancode_gameloader_MainActivity_nativeLoadGlMesh(
         return JNI_FALSE;
     }
 
-    /* Native-first GLB loader: merge EVERY node primitive, apply node
-       matrix, honor accessor byteOffset, normalize to unit bounds. */
+    /* Native-first GLB loader (core: glb_parse_mesh above). */
     float *verts = NULL; uint16_t *indices = NULL;
-    size_t vcap = 0, vcount = 0, icap = 0, icount = 0;
-    for (int node_i = 0; node_i < 512; node_i++) {
-        const char *ns = NULL, *ne = NULL;
-        if (!glb_array_obj(json_buf, "nodes", node_i, &ns, &ne)) break;
-        int mesh_i = -1;
-        if (!glb_find_int(ns, ne, "mesh", &mesh_i)) continue;
-        float m[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-        const char *mp = strstr(ns, "\"matrix\"");
-        if (mp && mp < ne) {
-            mp = strchr(mp, '[');
-            if (mp) for (int k = 0; k < 16; k++) { char *e2; m[k] = strtof(mp + 1, &e2); mp = e2; }
-        }
-        const char *ms = NULL, *me = NULL;
-        if (!glb_array_obj(json_buf, "meshes", mesh_i, &ms, &me)) continue;
-        int pos_acc = -1, idx_acc = -1;
-        if (!glb_find_int(ms, me, "POSITION", &pos_acc)) continue;
-        if (!glb_find_int(ms, me, "indices", &idx_acc)) continue;
-        const char *as = NULL, *ae = NULL, *bvs = NULL, *bve = NULL;
-        int pos_bv=-1,pos_cnt=0,pos_off=0,acc_off=0, idx_bv=-1,idx_cnt=0,idx_off=0,iacc_off=0, comp=5123;
-        if (!glb_array_obj(json_buf,"accessors",pos_acc,&as,&ae)) continue;
-        glb_find_int(as,ae,"bufferView",&pos_bv); glb_find_int(as,ae,"count",&pos_cnt);
-        glb_find_int(as,ae,"byteOffset",&acc_off);
-        if (!glb_array_obj(json_buf,"bufferViews",pos_bv,&bvs,&bve)) continue;
-        glb_find_int(bvs,bve,"byteOffset",&pos_off);
-        if (!glb_array_obj(json_buf,"accessors",idx_acc,&as,&ae)) continue;
-        glb_find_int(as,ae,"bufferView",&idx_bv); glb_find_int(as,ae,"count",&idx_cnt);
-        glb_find_int(as,ae,"byteOffset",&iacc_off); glb_find_int(as,ae,"componentType",&comp);
-        if (!glb_array_obj(json_buf,"bufferViews",idx_bv,&bvs,&bve)) continue;
-        glb_find_int(bvs,bve,"byteOffset",&idx_off);
-        pos_off += acc_off; idx_off += iacc_off;
-        if (pos_cnt <= 0 || idx_cnt <= 0) continue;
-        if ((uint64_t)pos_off + (uint64_t)pos_cnt*12ULL > bin_len) continue;
-        int isz = comp == 5125 ? 4 : 2;
-        if ((uint64_t)idx_off + (uint64_t)idx_cnt*isz > bin_len) continue;
-        if (vcount + pos_cnt > vcap) { vcap = (vcount + pos_cnt) * 2 + 64;
-            verts = realloc(verts, vcap * 6 * sizeof(float)); if (!verts) break; }
-        if (icount + idx_cnt > icap) { icap = (icount + idx_cnt) * 2 + 64;
-            indices = realloc(indices, icap * sizeof(uint16_t)); if (!indices) break; }
-        const float *raw = (const float *)(bin_buf + pos_off);
-        size_t base = vcount;
-        for (int i = 0; i < pos_cnt; i++) {
-            float x = raw[i*3], y = raw[i*3+1], z = raw[i*3+2];
-            float *v = verts + (vcount + i) * 6;
-            v[0] = m[0]*x + m[4]*y + m[8]*z + m[12];
-            v[1] = m[1]*x + m[5]*y + m[9]*z + m[13];
-            v[2] = m[2]*x + m[6]*y + m[10]*z + m[14];
-            v[3] = v[4] = v[5] = 0;
-        }
-        vcount += pos_cnt;
-        for (int i = 0; i < idx_cnt; i++) {
-            uint32_t ix = isz == 4 ? ((const uint32_t *)(bin_buf + idx_off))[i]
-                                   : ((const uint16_t *)(bin_buf + idx_off))[i];
-            indices[icount++] = (uint16_t)(base + ix);
-        }
-    }
-    if (!verts || !indices || vcount == 0 || icount == 0) {
-        free(verts); free(indices); free(json_buf); free(bin_buf);
-        return JNI_FALSE;
-    }
-    /* normalize bounds to ~2 units, centered */
-    float mn[3] = {1e9f,1e9f,1e9f}, mx[3] = {-1e9f,-1e9f,-1e9f};
-    for (size_t i = 0; i < vcount; i++) for (int a = 0; a < 3; a++) {
-        float c = verts[i*6+a]; if (c < mn[a]) mn[a] = c; if (c > mx[a]) mx[a] = c; }
-    float ext = 0; for (int a = 0; a < 3; a++) if (mx[a]-mn[a] > ext) ext = mx[a]-mn[a];
-    float nsc = ext > 0 ? 2.0f / ext : 1.0f;
-    for (size_t i = 0; i < vcount; i++) for (int a = 0; a < 3; a++)
-        verts[i*6+a] = (verts[i*6+a] - (mn[a]+mx[a])*0.5f) * nsc;
-    for (size_t i = 0; i + 2 < icount; i += 3) {
-        uint16_t i0 = indices[i], i1 = indices[i+1], i2 = indices[i+2];
-        if (i0 >= vcount || i1 >= vcount || i2 >= vcount) continue;
-        float ax = verts[i1*6]-verts[i0*6], ay = verts[i1*6+1]-verts[i0*6+1], az = verts[i1*6+2]-verts[i0*6+2];
-        float bx = verts[i2*6]-verts[i0*6], by = verts[i2*6+1]-verts[i0*6+1], bz = verts[i2*6+2]-verts[i0*6+2];
-        float nx = ay*bz-az*by, ny = az*bx-ax*bz, nz = ax*by-ay*bx;
-        verts[i0*6+3]+=nx; verts[i0*6+4]+=ny; verts[i0*6+5]+=nz;
-        verts[i1*6+3]+=nx; verts[i1*6+4]+=ny; verts[i1*6+5]+=nz;
-        verts[i2*6+3]+=nx; verts[i2*6+4]+=ny; verts[i2*6+5]+=nz;
-    }
-    int pos_cnt = (int)vcount, idx_cnt = (int)icount;
-
+    size_t vcount = 0, icount = 0;
+    int parsed = glb_parse_mesh(json_buf, bin_buf, bin_len,
+                                &verts, &vcount, &indices, &icount);
     free(json_buf);
     free(bin_buf);
+    if (!parsed) return JNI_FALSE;
+    int pos_cnt = (int)vcount, idx_cnt = (int)icount;
 
     pthread_mutex_lock(&g_gl_state_mutex);
     int slot = g_gl_pending_slot;
@@ -1482,7 +1932,7 @@ Java_com_cancode_gameloader_MainActivity_nativeLoadGlMesh(
     if (slot > 0 && slot < GL_MAX_SLOTS) {
         if (g_slot_verts[slot]) free(g_slot_verts[slot]);
         if (g_slot_idx[slot]) free(g_slot_idx[slot]);
-        size_t vb = (size_t)pos_cnt * 6 * sizeof(float), ib = (size_t)idx_cnt * sizeof(uint16_t);
+        size_t vb = (size_t)pos_cnt * GL_VERT_STRIDE * sizeof(float), ib = (size_t)idx_cnt * sizeof(uint16_t);
         g_slot_verts[slot] = (float *)malloc(vb); g_slot_idx[slot] = (uint16_t *)malloc(ib);
         if (g_slot_verts[slot] && g_slot_idx[slot]) {
             memcpy(g_slot_verts[slot], verts, vb); memcpy(g_slot_idx[slot], indices, ib);
@@ -1519,11 +1969,11 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlTerrain(
     if (!h) return JNI_FALSE;
     (*env)->GetFloatArrayRegion(env, jheights, 0, grid * grid, h);
     size_t vc = (size_t)grid * grid, ic = (size_t)(grid - 1) * (grid - 1) * 6;
-    float *verts = (float *)malloc(vc * 6 * sizeof(float));
+    float *verts = (float *)malloc(vc * GL_VERT_STRIDE * sizeof(float));
     uint16_t *idx = (uint16_t *)malloc(ic * sizeof(uint16_t));
     if (!verts || !idx) { free(h); free(verts); free(idx); return JNI_FALSE; }
     for (int z = 0; z < grid; z++) for (int x = 0; x < grid; x++) {
-        float *v = verts + ((size_t)z * grid + x) * 6;
+        float *v = verts + ((size_t)z * grid + x) * GL_VERT_STRIDE;
         v[0] = -extent + 2.0f * extent * x / (grid - 1);
         v[1] = h[z * grid + x];
         v[2] = -extent + 2.0f * extent * z / (grid - 1);
@@ -1533,6 +1983,8 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlTerrain(
         float nx = -hx / cell, ny = 1.0f, nz = -hz / cell;
         float nl = sqrtf(nx*nx + ny*ny + nz*nz); if (nl < 1e-6f) nl = 1;
         v[3] = nx/nl; v[4] = ny/nl; v[5] = nz/nl;
+        v[6] = 8.0f * x / (grid - 1); v[7] = 8.0f * z / (grid - 1);
+        v[8] = v[9] = v[10] = -1.0f;
     }
     size_t k = 0;
     for (int z = 0; z < grid - 1; z++) for (int x = 0; x < grid - 1; x++) {
@@ -1570,37 +2022,37 @@ Java_com_cancode_gameloader_MainActivity_nativeDeformGlMesh(
 
     float rim_r = radius * 1.35f;
     for (size_t i = 0; i < g_gl_mesh_vert_count; i++) {
-        float vx = g_gl_mesh_verts[i * 6 + 0];
-        float vy = g_gl_mesh_verts[i * 6 + 1];
-        float vz = g_gl_mesh_verts[i * 6 + 2];
+        float vx = g_gl_mesh_verts[i * GL_VERT_STRIDE + 0];
+        float vy = g_gl_mesh_verts[i * GL_VERT_STRIDE + 1];
+        float vz = g_gl_mesh_verts[i * GL_VERT_STRIDE + 2];
         float dx = vx - cx;
         float dz = vz - cz;
         float d = sqrtf(dx * dx + dz * dz);
         if (d < radius) {
             float u = 1.0f - (d / radius);
-            g_gl_mesh_verts[i * 6 + 1] = vy - depth * u * u;
+            g_gl_mesh_verts[i * GL_VERT_STRIDE + 1] = vy - depth * u * u;
         } else if (d < rim_r) {
             float u = 1.0f - fabsf(d - (radius + rim_r) * 0.5f) / ((rim_r - radius) * 0.5f);
-            if (u > 0.0f) g_gl_mesh_verts[i * 6 + 1] = vy + (depth * 0.28f) * u;
+            if (u > 0.0f) g_gl_mesh_verts[i * GL_VERT_STRIDE + 1] = vy + (depth * 0.28f) * u;
         }
-        g_gl_mesh_verts[i * 6 + 3] = 0.0f;
-        g_gl_mesh_verts[i * 6 + 4] = 0.0f;
-        g_gl_mesh_verts[i * 6 + 5] = 0.0f;
+        g_gl_mesh_verts[i * GL_VERT_STRIDE + 3] = 0.0f;
+        g_gl_mesh_verts[i * GL_VERT_STRIDE + 4] = 0.0f;
+        g_gl_mesh_verts[i * GL_VERT_STRIDE + 5] = 0.0f;
     }
 
     for (size_t i = 0; i + 2 < g_gl_mesh_idx_count; i += 3) {
         uint16_t i0 = g_gl_mesh_idx[i], i1 = g_gl_mesh_idx[i + 1], i2 = g_gl_mesh_idx[i + 2];
         if (i0 >= g_gl_mesh_vert_count || i1 >= g_gl_mesh_vert_count || i2 >= g_gl_mesh_vert_count) continue;
-        float ax = g_gl_mesh_verts[i1*6+0] - g_gl_mesh_verts[i0*6+0];
-        float ay = g_gl_mesh_verts[i1*6+1] - g_gl_mesh_verts[i0*6+1];
-        float az = g_gl_mesh_verts[i1*6+2] - g_gl_mesh_verts[i0*6+2];
-        float bx = g_gl_mesh_verts[i2*6+0] - g_gl_mesh_verts[i0*6+0];
-        float by = g_gl_mesh_verts[i2*6+1] - g_gl_mesh_verts[i0*6+1];
-        float bz = g_gl_mesh_verts[i2*6+2] - g_gl_mesh_verts[i0*6+2];
+        float ax = g_gl_mesh_verts[i1*GL_VERT_STRIDE+0] - g_gl_mesh_verts[i0*GL_VERT_STRIDE+0];
+        float ay = g_gl_mesh_verts[i1*GL_VERT_STRIDE+1] - g_gl_mesh_verts[i0*GL_VERT_STRIDE+1];
+        float az = g_gl_mesh_verts[i1*GL_VERT_STRIDE+2] - g_gl_mesh_verts[i0*GL_VERT_STRIDE+2];
+        float bx = g_gl_mesh_verts[i2*GL_VERT_STRIDE+0] - g_gl_mesh_verts[i0*GL_VERT_STRIDE+0];
+        float by = g_gl_mesh_verts[i2*GL_VERT_STRIDE+1] - g_gl_mesh_verts[i0*GL_VERT_STRIDE+1];
+        float bz = g_gl_mesh_verts[i2*GL_VERT_STRIDE+2] - g_gl_mesh_verts[i0*GL_VERT_STRIDE+2];
         float nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-        g_gl_mesh_verts[i0*6+3] += nx; g_gl_mesh_verts[i0*6+4] += ny; g_gl_mesh_verts[i0*6+5] += nz;
-        g_gl_mesh_verts[i1*6+3] += nx; g_gl_mesh_verts[i1*6+4] += ny; g_gl_mesh_verts[i1*6+5] += nz;
-        g_gl_mesh_verts[i2*6+3] += nx; g_gl_mesh_verts[i2*6+4] += ny; g_gl_mesh_verts[i2*6+5] += nz;
+        g_gl_mesh_verts[i0*GL_VERT_STRIDE+3] += nx; g_gl_mesh_verts[i0*GL_VERT_STRIDE+4] += ny; g_gl_mesh_verts[i0*GL_VERT_STRIDE+5] += nz;
+        g_gl_mesh_verts[i1*GL_VERT_STRIDE+3] += nx; g_gl_mesh_verts[i1*GL_VERT_STRIDE+4] += ny; g_gl_mesh_verts[i1*GL_VERT_STRIDE+5] += nz;
+        g_gl_mesh_verts[i2*GL_VERT_STRIDE+3] += nx; g_gl_mesh_verts[i2*GL_VERT_STRIDE+4] += ny; g_gl_mesh_verts[i2*GL_VERT_STRIDE+5] += nz;
     }
 
     g_gl_mesh_dirty = 1;
