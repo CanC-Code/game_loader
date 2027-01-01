@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <android/native_window_jni.h>
+#include <android/log.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <math.h>
@@ -624,15 +625,15 @@ static const char *DEFAULT_FRAG_GLSL =
     "    else if (u_kind > 0.5) {\n"
     "        float hn = clamp((v_pos.y + 4.1) / 2.9, 0.0, 1.0);\n"
     "        float nz = vnoise(v_pos.xz * 1.9) * 0.55 + vnoise(v_pos.xz * 5.3) * 0.30 + vnoise(v_pos.xz * 13.0) * 0.15;\n"
-        "        float patch = vnoise(v_pos.xz * 0.55 + 7.3);\n"
+        "        float patchN = vnoise(v_pos.xz * 0.55 + 7.3);\n"
     "        vec3 low = u_ground * 0.42;\n"
     "        vec3 mid = u_ground * (0.78 + 0.55 * nz);\n"
     "        vec3 high = mix(u_ground, vec3(0.86,0.89,0.92), 0.62);\n"
     "        base = hn < 0.55 ? mix(low, mid, hn / 0.55) : mix(mid, high, (hn - 0.55) / 0.45);\n"
-    "        float rock = smoothstep(0.86, 0.55, n.y);\n"
+    "        float rock = 1.0 - smoothstep(0.55, 0.86, n.y);\n"
     "        base = mix(base, vec3(0.34,0.32,0.30) * (0.7 + 0.6 * nz), rock * 0.75);\n"
-        "        base = mix(base, base * vec3(1.25,1.05,0.62), smoothstep(0.58,0.78,patch) * 0.55);\n"
-        "        base = mix(base, base * vec3(0.55,0.85,0.70), smoothstep(0.42,0.22,patch) * 0.45);\n"
+        "        base = mix(base, base * vec3(1.25,1.05,0.62), smoothstep(0.58,0.78,patchN) * 0.55);\n"
+        "        base = mix(base, base * vec3(0.55,0.85,0.70), (1.0 - smoothstep(0.22,0.42,patchN)) * 0.45);\n"
     "        col = base * (0.20 + 0.34 * hemi + 0.72 * diff) + spec * 0.06;\n"
     "    } else {\n"
     "        col = base * (0.24 + 0.38 * hemi + 0.78 * diff) + spec * 0.50\n"
@@ -644,13 +645,38 @@ static const char *DEFAULT_FRAG_GLSL =
     "    fragColor = vec4(col, 1.0);\n"
     "}\n";
 
+/* Minimal known-good fallback: if the rich default/custom shader ever
+   fails to compile (e.g. a reserved GLSL keyword), the scene still draws
+   sky + lit meshes instead of a black screen. */
+static const char *FALLBACK_FRAG_GLSL =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec3 v_norm; in vec3 v_pos; in vec3 v_world;\n"
+    "uniform vec3 u_tint; uniform float u_sky; uniform vec3 u_atmo;\n"
+    "uniform vec3 u_ground; uniform vec2 u_res; uniform float u_kind;\n"
+    "out vec4 fragColor;\n"
+    "void main() {\n"
+    "    if (u_sky > 0.5) { float y = gl_FragCoord.y / max(u_res.y, 1.0);\n"
+    "        fragColor = vec4(mix(u_ground * 0.45, u_atmo * 1.3 + vec3(0.02,0.04,0.09), smoothstep(0.25, 0.85, y)), 1.0); return; }\n"
+    "    vec3 n = normalize(v_norm + vec3(0.0, 0.001, 0.0));\n"
+    "    float diff = max(dot(n, normalize(vec3(0.6, 0.8, 1.0))), 0.0);\n"
+    "    vec3 base = u_kind > 0.5 && u_kind < 1.5 ? u_ground : u_tint;\n"
+    "    fragColor = vec4(base * (0.35 + 0.75 * diff) + vec3(0.03), 1.0);\n"
+    "}\n";
+
 static GLuint compile_shader(GLenum type, const char *src) {
     GLuint s = glCreateShader(type);
     glShaderSource(s, 1, &src, NULL);
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { glDeleteShader(s); return 0; }
+    if (!ok) {
+        char log[1024] = {0};
+        glGetShaderInfoLog(s, sizeof(log) - 1, NULL, log);
+        __android_log_print(ANDROID_LOG_ERROR, "GameLoaderGL",
+            "shader compile FAILED (%s): %s", type == GL_VERTEX_SHADER ? "vert" : "frag", log);
+        glDeleteShader(s); return 0;
+    }
     return s;
 }
 
@@ -667,7 +693,12 @@ static GLuint link_program(const char *vs_src, const char *fs_src) {
     glDeleteShader(fs);
     GLint ok = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-    if (!ok) { glDeleteProgram(prog); return 0; }
+    if (!ok) {
+        char log[1024] = {0};
+        glGetProgramInfoLog(prog, sizeof(log) - 1, NULL, log);
+        __android_log_print(ANDROID_LOG_ERROR, "GameLoaderGL", "program link FAILED: %s", log);
+        glDeleteProgram(prog); return 0;
+    }
     return prog;
 }
 
@@ -849,6 +880,11 @@ static void *gl_render_thread(void *arg) {
     GLuint slot_vao[GL_MAX_SLOTS] = {0}, slot_vbo[GL_MAX_SLOTS] = {0}, slot_ibo[GL_MAX_SLOTS] = {0};
     GLsizei slot_idx_count[GL_MAX_SLOTS] = {0};
     GLuint prog = link_program(DEFAULT_VERT_GLSL, DEFAULT_FRAG_GLSL);
+    if (!prog) {
+        __android_log_print(ANDROID_LOG_ERROR, "GameLoaderGL",
+            "default shader failed; using fallback shader (scene stays visible)");
+        prog = link_program(DEFAULT_VERT_GLSL, FALLBACK_FRAG_GLSL);
+    }
     /* Fresh GL context: re-upload retained mesh/shader instead of silently
        reverting to the cube/default shader after surface recreation. */
     pthread_mutex_lock(&g_gl_state_mutex);
@@ -911,6 +947,7 @@ static void *gl_render_thread(void *arg) {
             const char *vs = g_gl_vert_src ? g_gl_vert_src : DEFAULT_VERT_GLSL;
             const char *fs = g_gl_frag_src ? g_gl_frag_src : DEFAULT_FRAG_GLSL;
             GLuint next = link_program(vs, fs);
+            if (!next) next = link_program(DEFAULT_VERT_GLSL, FALLBACK_FRAG_GLSL);
             g_gl_shader_dirty = 0;
             pthread_mutex_unlock(&g_gl_state_mutex);
             if (next) {
@@ -936,7 +973,7 @@ static void *gl_render_thread(void *arg) {
         pthread_mutex_unlock(&g_gl_state_mutex);
         if (spin) { ry += t * 0.8f; rx += sinf(t * 0.4f) * 0.25f; }
 
-        glClearColor(0.035f, 0.043f, 0.063f, 1.0f);
+        glClearColor(g_gl_atmo[0] * 0.7f + 0.02f, g_gl_atmo[1] * 0.7f + 0.03f, g_gl_atmo[2] * 0.7f + 0.06f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         if (prog) {
@@ -1163,13 +1200,21 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
     jfloat scale, jboolean autoSpin, jfloat lookX, jfloat lookY, jfloat lookZ, jfloat fov
 ) {
     (void)env; (void)thiz;
+    /* NaN/Inf guards: a bad camera value must never blank the scene. */
+    if (!isfinite(camX)) camX = 0.0f; if (!isfinite(camY)) camY = 0.0f;
+    if (!isfinite(camZ)) camZ = 4.0f;
+    if (!isfinite(rotX)) rotX = 0.4f; if (!isfinite(rotY)) rotY = 0.0f;
+    if (!isfinite(rotZ)) rotZ = 0.0f;
+    if (!isfinite(lookX)) lookX = 0.0f; if (!isfinite(lookY)) lookY = -0.4f;
+    if (!isfinite(lookZ)) lookZ = -6.0f;
+    if (!isfinite(scale) || scale <= 0.01f) scale = 1.0f;
     pthread_mutex_lock(&g_gl_state_mutex);
     g_gl_cam[0] = camX; g_gl_cam[1] = camY; g_gl_cam[2] = camZ;
     g_gl_rot[0] = rotX; g_gl_rot[1] = rotY; g_gl_rot[2] = rotZ;
-    g_gl_scale = scale > 0.01f ? scale : 1.0f;
+    g_gl_scale = scale;
     g_gl_auto_spin = autoSpin ? 1 : 0;
     g_gl_look[0] = lookX; g_gl_look[1] = lookY; g_gl_look[2] = lookZ;
-    if (fov > 30.0f && fov < 110.0f) g_gl_fov = fov;
+    g_gl_fov = isfinite(fov) ? (fov < 40.0f ? 40.0f : (fov > 90.0f ? 90.0f : fov)) : 62.0f;
     pthread_mutex_unlock(&g_gl_state_mutex);
 }
 
@@ -1180,8 +1225,10 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
 ) {
     (void)env; (void)thiz;
     pthread_mutex_lock(&g_gl_state_mutex);
-    g_gl_atmo[0] = r; g_gl_atmo[1] = g; g_gl_atmo[2] = b;
-    g_gl_ground[0] = gr; g_gl_ground[1] = gg; g_gl_ground[2] = gb;
+    if (isfinite(r)) g_gl_atmo[0] = r; if (isfinite(g)) g_gl_atmo[1] = g;
+    if (isfinite(b)) g_gl_atmo[2] = b;
+    if (isfinite(gr)) g_gl_ground[0] = gr; if (isfinite(gg)) g_gl_ground[1] = gg;
+    if (isfinite(gb)) g_gl_ground[2] = gb;
     pthread_mutex_unlock(&g_gl_state_mutex);
 }
 
@@ -1482,6 +1529,8 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
     }
     if (cnt > 0) {
         (*env)->GetFloatArrayRegion(env, jdata, 0, cnt * 8, g_gl_instances);
+        for (int i = 0; i < cnt * 8; i++)
+            if (!isfinite(g_gl_instances[i])) g_gl_instances[i] = (i % 8 == 3) ? 0.3f : 0.0f;
     }
     g_gl_instance_count = cnt;
     pthread_mutex_unlock(&g_gl_state_mutex);
