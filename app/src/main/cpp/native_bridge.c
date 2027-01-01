@@ -447,6 +447,7 @@ static pthread_mutex_t g_gl_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static pthread_mutex_t g_gl_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static float g_gl_cam[3] = { 0.0f, 0.0f, 4.0f };
+static float g_gl_fov = 62.0f; /* degrees, gl_state fov (speed widen) */
 static float g_gl_rot[3] = { 0.4f, 0.0f, 0.0f };
 static float g_gl_scale = 1.0f;
 static float g_gl_look[3] = { 0.0f, -0.4f, -6.0f };
@@ -940,7 +941,7 @@ static void *gl_render_thread(void *arg) {
 
         if (prog) {
             float proj[16], view[16], model[16], vp[16], mvp[16];
-            mat4_perspective(proj, 1.0472f, (float)w / (float)h, 0.1f, 100.0f);
+            mat4_perspective(proj, g_gl_fov * 0.0174533f, (float)w / (float)h, 0.1f, 100.0f);
             mat4_look_at(view, cx, cy, cz, g_gl_look[0], g_gl_look[1], g_gl_look[2]);
             mat4_model(model, rx, ry, rz, sc);
             mat4_mul(vp, proj, view);
@@ -1159,7 +1160,7 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
     JNIEnv *env, jobject thiz,
     jfloat camX, jfloat camY, jfloat camZ,
     jfloat rotX, jfloat rotY, jfloat rotZ,
-    jfloat scale, jboolean autoSpin, jfloat lookX, jfloat lookY, jfloat lookZ
+    jfloat scale, jboolean autoSpin, jfloat lookX, jfloat lookY, jfloat lookZ, jfloat fov
 ) {
     (void)env; (void)thiz;
     pthread_mutex_lock(&g_gl_state_mutex);
@@ -1168,6 +1169,7 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
     g_gl_scale = scale > 0.01f ? scale : 1.0f;
     g_gl_auto_spin = autoSpin ? 1 : 0;
     g_gl_look[0] = lookX; g_gl_look[1] = lookY; g_gl_look[2] = lookZ;
+    if (fov > 30.0f && fov < 110.0f) g_gl_fov = fov;
     pthread_mutex_unlock(&g_gl_state_mutex);
 }
 

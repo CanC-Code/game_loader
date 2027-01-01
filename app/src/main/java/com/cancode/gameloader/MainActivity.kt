@@ -96,7 +96,7 @@ class MainActivity : AppCompatActivity() {
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
         scale: Float, autoSpin: Boolean,
-        lookX: Float, lookY: Float, lookZ: Float
+        lookX: Float, lookY: Float, lookZ: Float, fov: Float
     )
     internal fun runC(code: String, workDir: String = currentWebDir): String =
         if (nativeLoaded) nativeRunC(code, workDir) else "C error: native library unavailable"
@@ -511,7 +511,8 @@ class MainActivity : AppCompatActivity() {
                             obj.optBoolean("autoSpin", true),
                             obj.optDouble("lookX", 0.0).toFloat(),
                             obj.optDouble("lookY", -0.4).toFloat(),
-                            obj.optDouble("lookZ", -6.0).toFloat()
+                            obj.optDouble("lookZ", -6.0).toFloat(),
+                            obj.optDouble("fov", 62.0).toFloat()
                         )
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "file_mtime") {
