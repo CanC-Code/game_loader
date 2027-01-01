@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 42
-        versionName = "5.19"
+        versionCode = 43
+        versionName = "5.20"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -91,42 +91,57 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
     val ndkDir = try { android.ndkDirectory.absolutePath } catch (_: Throwable) { "" }
     environment("GL_NDK_DIR", ndkDir)
     commandLine("bash", "-c", """
-        set -euo pipefail
-        if ! command -v cargo >/dev/null 2>&1; then
-          if [ "${'$'}{CI:-}" = "true" ]; then
-            echo "ERROR: cargo not found in CI; Rust kernels are required"
-            exit 1
-          fi
-          echo "WARNING: cargo not found; building WITHOUT Rust kernels (bridge reports available:false)"
-          exit 0
+        set -uo pipefail
+        stage() { echo "RUST-STAGE: ${'$'}*"; }
+        fail() { echo "RUST-FAIL: ${'$'}*"; exit 1; }
+        stage "start CI=${'$'}{CI:-} GL_NDK_DIR=${'$'}{GL_NDK_DIR:-} ANDROID_HOME=${'$'}{ANDROID_HOME:-} ANDROID_NDK_HOME=${'$'}{ANDROID_NDK_HOME:-} ANDROID_NDK_LATEST_HOME=${'$'}{ANDROID_NDK_LATEST_HOME:-}"
+        command -v cargo >/dev/null 2>&1 || { [ "${'$'}{CI:-}" = "true" ] && fail "cargo not found in CI"; echo "WARNING: cargo absent; building WITHOUT Rust"; exit 0; }
+        cargo --version || fail "cargo --version"
+        rustc --version || fail "rustc --version"
+        NDK=""
+        for cand in "${'$'}{ANDROID_NDK_HOME:-}" "${'$'}{ANDROID_NDK_LATEST_HOME:-}" "${'$'}{GL_NDK_DIR:-}"; do
+          if [ -n "${'$'}cand" ] && [ -d "${'$'}cand/toolchains/llvm/prebuilt" ]; then NDK="${'$'}cand"; break; fi
+        done
+        if [ -z "${'$'}NDK" ]; then
+          for base in "${'$'}{ANDROID_HOME:-}" "${'$'}{ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk "${'$'}HOME/Android/Sdk"; do
+            [ -n "${'$'}base" ] || continue
+            found="${'$'}(ls -d "${'$'}base"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "${'$'}found" ] && [ -d "${'$'}found/toolchains/llvm/prebuilt" ]; then NDK="${'$'}found"; break; fi
+          done
         fi
-        NDK="${'$'}{ANDROID_NDK_HOME:-${'$'}{ANDROID_NDK_LATEST_HOME:-${'$'}GL_NDK_DIR}}"
-        if [ -z "${'$'}NDK" ] || [ ! -d "${'$'}NDK" ]; then
-          NDK="${'$'}(ls -d "${'$'}ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+        [ -n "${'$'}NDK" ] || fail "no NDK with toolchains/llvm/prebuilt found"
+        stage "NDK=${'$'}NDK"
+        BIN="${'$'}(ls -d "${'$'}NDK"/toolchains/llvm/prebuilt/*/bin 2>/dev/null | head -n 1 || true)"
+        [ -n "${'$'}BIN" ] && [ -d "${'$'}BIN" ] || fail "no llvm bin under ${'$'}NDK"
+        stage "BIN=${'$'}BIN"
+        pick_clang() { ls "${'$'}BIN/${'$'}1-linux-android"*"-clang" 2>/dev/null | grep -v clang++ | sort -V | tail -n 1; }
+        CLANG_ARM="${'$'}(pick_clang aarch64)"; CLANG_X64="${'$'}(pick_clang x86_64)"
+        [ -n "${'$'}CLANG_ARM" ] || fail "no aarch64 clang in ${'$'}BIN"
+        [ -n "${'$'}CLANG_X64" ] || fail "no x86_64 clang in ${'$'}BIN"
+        stage "clang arm=${'$'}CLANG_ARM x64=${'$'}CLANG_X64"
+        if command -v rustup >/dev/null 2>&1; then
+          stage "rustup target add"
+          rustup target add aarch64-linux-android x86_64-linux-android || rustup target add aarch64-linux-android x86_64-linux-android || fail "rustup target add"
         fi
-        cargo --version; rustc --version; echo "Rust kernels: using NDK ${'$'}NDK"
-        BIN="${'$'}NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-        if [ ! -d "${'$'}BIN" ]; then BIN="${'$'}NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"; fi
-        ls "${'$'}BIN" | grep -E 'aarch64-linux-android24-clang${'$'}|x86_64-linux-android24-clang${'$'}'
-        rustup target add aarch64-linux-android x86_64-linux-android
-        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${'$'}BIN/aarch64-linux-android24-clang"
-        export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${'$'}BIN/x86_64-linux-android24-clang"
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${'$'}CLANG_ARM"
+        export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${'$'}CLANG_X64"
         export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="${'$'}BIN/llvm-ar"
         export CARGO_TARGET_X86_64_LINUX_ANDROID_AR="${'$'}BIN/llvm-ar"
-        export CC_aarch64_linux_android="${'$'}BIN/aarch64-linux-android24-clang"
-        export CC_x86_64_linux_android="${'$'}BIN/x86_64-linux-android24-clang"
-        cd "${'$'}1"
-        cargo test --release
-        cargo build --release --target aarch64-linux-android
-        cargo build --release --target x86_64-linux-android
+        export CC_aarch64_linux_android="${'$'}CLANG_ARM"
+        export CC_x86_64_linux_android="${'$'}CLANG_X64"
+        cd "${'$'}1" || fail "cd kernels dir"
+        stage "cargo test"; cargo test --release || fail "cargo test"
+        stage "cargo build aarch64"; cargo build --release --target aarch64-linux-android || fail "cargo build aarch64"
+        stage "cargo build x86_64"; cargo build --release --target x86_64-linux-android || fail "cargo build x86_64"
         mkdir -p target/arm64-v8a target/x86_64
-        cp target/aarch64-linux-android/release/libgl_kernels.a target/arm64-v8a/
-        cp target/x86_64-linux-android/release/libgl_kernels.a target/x86_64/
+        cp target/aarch64-linux-android/release/libgl_kernels.a target/arm64-v8a/ || fail "stage arm64 staticlib"
+        cp target/x86_64-linux-android/release/libgl_kernels.a target/x86_64/ || fail "stage x86_64 staticlib"
         ls -lh target/arm64-v8a/libgl_kernels.a target/x86_64/libgl_kernels.a
         for abi in arm64-v8a x86_64; do
-          echo "Rust symbols in ${'$'}abi:"
-          "${'$'}BIN/llvm-nm" "target/${'$'}abi/libgl_kernels.a" | grep -E ' T gl_(rust_version|bomb_damage|warp_fov|ai_skill|charge_damage|separation|landing_grade)${'$'}'
+          stage "symbols ${'$'}abi"
+          "${'$'}BIN/llvm-nm" "target/${'$'}abi/libgl_kernels.a" | grep -E ' T gl_(rust_version|bomb_damage|warp_fov|ai_skill|charge_damage|separation|landing_grade)${'$'}' || fail "symbols ${'$'}abi"
         done
+        stage "done"
     """.trimIndent(), "buildRustKernels", rustKernelsDir.absolutePath)
 }
 // CMakeLists checks EXISTS libgl_kernels.a at CONFIGURE time and (in CI)
