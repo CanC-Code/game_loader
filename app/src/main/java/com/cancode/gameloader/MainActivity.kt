@@ -102,6 +102,8 @@ class MainActivity : AppCompatActivity() {
     internal fun runC(code: String, workDir: String = currentWebDir): String =
         if (nativeLoaded) nativeRunC(code, workDir) else "C error: native library unavailable"
     external fun nativeCall(payload: String): String
+    private external fun nativeRustAvailable(): Boolean
+    private external fun nativeRustCall(fn: String, a: Float, b: Float): Float
     private external fun nativeTriggerPython(payload: String)
 
     @Suppress("unused")
@@ -248,6 +250,27 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         JSONObject().put("ok", true).put("cmd", cmd).toString()
+                    } else if (obj.optString("action") == "rust") {
+                        // Rust kernels staticlib (CI cargo build, CMake-linked).
+                        // {fn,args:[a,b]} -> {ok,runtime:"rust",fn,value,available}
+                        val fn = obj.optString("fn", "")
+                        val argsArr = obj.optJSONArray("args")
+                        val a = argsArr?.optDouble(0, 0.0)?.toFloat() ?: 0f
+                        val b = argsArr?.optDouble(1, 0.0)?.toFloat() ?: 0f
+                        val avail = nativeLoaded && try { nativeRustAvailable() } catch (_: Throwable) { false }
+                        if (!avail) {
+                            JSONObject().put("ok", false).put("runtime", "rust")
+                                .put("fn", fn).put("available", false)
+                                .put("error", "rust kernels not linked in this build").toString()
+                        } else {
+                            val v = nativeRustCall(fn, a, b)
+                            if (v.isNaN()) JSONObject().put("ok", false).put("runtime", "rust")
+                                .put("fn", fn).put("available", true)
+                                .put("error", "unknown rust fn: $fn").toString()
+                            else JSONObject().put("ok", true).put("runtime", "rust")
+                                .put("fn", fn).put("available", true)
+                                .put("value", v.toDouble()).toString()
+                        }
                     } else if (obj.optString("action") == "native") {
                         nativeCall(obj.optString("data", "ping"))
                     } else if (obj.optString("action") == "schedule") {

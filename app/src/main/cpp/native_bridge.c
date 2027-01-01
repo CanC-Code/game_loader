@@ -14,6 +14,51 @@
 #include <time.h>
 #include "picoc/picoc.h"
 
+
+// ---- Rust kernels (staticlib linked by CMake when CI built it) ----
+#ifdef GL_HAS_RUST
+extern int gl_rust_version(void);
+extern float gl_bomb_damage(float dist, float radius);
+extern float gl_warp_fov(float speed);
+extern float gl_ai_skill(float level, float perf);
+extern float gl_charge_damage(float charge, float base);
+#endif
+
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeRustAvailable(
+    JNIEnv *env, jobject thiz) {
+    (void)env; (void)thiz;
+#ifdef GL_HAS_RUST
+    return gl_rust_version() > 0 ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+// Returns NaN when Rust is not linked or fn is unknown, so callers can
+// distinguish "no Rust" from a real 0.0 result and fall back honestly.
+JNIEXPORT jfloat JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeRustCall(
+    JNIEnv *env, jobject thiz, jstring jfn, jfloat a, jfloat b) {
+    (void)thiz;
+#ifdef GL_HAS_RUST
+    if (jfn == NULL) return NAN;
+    const char *fn = (*env)->GetStringUTFChars(env, jfn, NULL);
+    if (fn == NULL) return NAN;
+    float out = NAN;
+    if (strcmp(fn, "bomb_damage") == 0) out = gl_bomb_damage(a, b);
+    else if (strcmp(fn, "warp_fov") == 0) out = gl_warp_fov(a);
+    else if (strcmp(fn, "ai_skill") == 0) out = gl_ai_skill(a, b);
+    else if (strcmp(fn, "charge_damage") == 0) out = gl_charge_damage(a, b);
+    else if (strcmp(fn, "version") == 0) out = (float)gl_rust_version();
+    (*env)->ReleaseStringUTFChars(env, jfn, fn);
+    return out;
+#else
+    (void)env; (void)jfn; (void)a; (void)b;
+    return NAN;
+#endif
+}
+
 static long g_native_ticks = 0;
 static pthread_mutex_t g_picoc_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_win_mutex = PTHREAD_MUTEX_INITIALIZER;
