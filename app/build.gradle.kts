@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 50
-        versionName = "5.27"
+        versionCode = 51
+        versionName = "5.28"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -159,4 +159,3 @@ tasks.configureEach {
         dependsOn(buildRustKernels)
     }
 }
-

@@ -330,7 +330,7 @@ class MainActivity : AppCompatActivity() {
                         kvEnsureLoaded()
                         val kvKey = obj.optString("key")
                         val kvVal = obj.optString("value")
-                        if (!bridgeKvOk(kvKey, kvVal.length, kvKey !in sharedKv, sharedKv.size)) {
+                        if (!bridgeKvOk(kvKey, kvVal.length, !sharedKv.containsKey(kvKey), sharedKv.size)) {
                             JSONObject().put("ok", false).put("error", "kv key/value rejected").toString()
                         } else {
                             sharedKv[kvKey] = kvVal
