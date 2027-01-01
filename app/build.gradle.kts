@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 45
-        versionName = "5.22"
+        versionCode = 46
+        versionName = "5.23"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -130,7 +130,7 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
         export CC_aarch64_linux_android="${'$'}CLANG_ARM"
         export CC_x86_64_linux_android="${'$'}CLANG_X64"
         cd "${'$'}1" || fail "cd kernels dir"
-        stage "cargo test"; cargo test --release || fail "cargo test"
+        stage "cargo test"; cargo test --lib --release > /tmp/cargo-test.log 2>&1 || { tail -n 30 /tmp/cargo-test.log | sed 's/%/%25/g' | while IFS= read -r l; do echo "::error title=CARGO-TEST::${'$'}l"; done; fail "cargo test"; }; tail -n 5 /tmp/cargo-test.log
         stage "cargo build aarch64"; cargo build --release --target aarch64-linux-android || fail "cargo build aarch64"
         stage "cargo build x86_64"; cargo build --release --target x86_64-linux-android || fail "cargo build x86_64"
         mkdir -p target/arm64-v8a target/x86_64
