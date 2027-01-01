@@ -662,7 +662,7 @@ class MainActivity : AppCompatActivity() {
                         val ok = nativeLoaded && nativeSetGlAnim(
                             obj.optInt("slot", 0).coerceIn(0, 15),
                             obj.optInt("clip", 0).coerceIn(0, 63),
-                            bridgeFiniteF(obj.optDouble("time", -1.0), -1f, -1f, 3600f) // -1 = keep playing,
+                            bridgeFiniteF(obj.optDouble("time", -1.0), -1f, -1f, 3600f), // -1 = keep playing
                             bridgeFiniteF(obj.optDouble("speed", 1.0), 1f, -4f, 4f))
                         JSONObject().put("ok", ok).put("runtime", "gles3").put("anim", ok).toString()
                     } else if (obj.optString("action") == "gltf_inspect") {
