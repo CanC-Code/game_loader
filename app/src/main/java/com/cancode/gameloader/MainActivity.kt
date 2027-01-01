@@ -535,7 +535,12 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Throwable) {
                     JSONObject().put("ok", false).put("error", e.message ?: "bridge error").toString()
                 }
-                val quoted = JSONObject.quote(reply)
+                // Echo request id so cartridges can route direct (non-Python) replies.
+                val replyWithId = try {
+                    val reqId = JSONObject(jsonPayload).optString("id", "")
+                    if (reqId.isNotEmpty()) JSONObject(reply).put("id", reqId).toString() else reply
+                } catch (e: Throwable) { reply }
+                val quoted = JSONObject.quote(replyWithId)
                 runOnUiThread {
                     gameWebView.evaluateJavascript(
                         "if (window.onPyMessage) window.onPyMessage(JSON.parse($quoted));",
