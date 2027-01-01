@@ -466,7 +466,7 @@ static volatile int g_gl_mesh_dirty = 0;
 static float g_gl_impact_pos[3] = { 0.0f, 0.0f, 0.0f };
 static float g_gl_impact_age = 999.0f;
 /* Dynamic instance array (no fixed cap; grown with realloc under g_gl_state_mutex) */
-static float *g_gl_instances = NULL; /* x, y, z, scale */
+static float *g_gl_instances = NULL; /* x,y,z,scale,tint,yaw,pitch (yaw>900 = auto-spin) */
 static int g_gl_instance_count = 0;
 static int g_gl_instance_cap = 0;
 static volatile int g_gl_target_fps = 60;
@@ -895,9 +895,9 @@ static void *gl_render_thread(void *arg) {
             g_gl_impact_age += 0.0166f;
             inst_cnt = g_gl_instance_count;
             if (inst_cnt > 0 && g_gl_instances) {
-                inst_local = (float *)malloc((size_t)inst_cnt * 5 * sizeof(float));
+                inst_local = (float *)malloc((size_t)inst_cnt * 7 * sizeof(float));
                 if (inst_local) {
-                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 5 * sizeof(float));
+                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 7 * sizeof(float));
                 } else {
                     inst_cnt = 0;
                 }
@@ -926,18 +926,21 @@ static void *gl_render_thread(void *arg) {
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             for (int ii = 0; ii < inst_cnt; ii++) {
-                float ix = inst_local[ii * 5 + 0];
-                float iy = inst_local[ii * 5 + 1];
-                float iz = inst_local[ii * 5 + 2];
-                float is = inst_local[ii * 5 + 3];
-                float tint = inst_local[ii * 5 + 4];
+                float ix = inst_local[ii * 7 + 0];
+                float iy = inst_local[ii * 7 + 1];
+                float iz = inst_local[ii * 7 + 2];
+                float is = inst_local[ii * 7 + 3];
+                float tint = inst_local[ii * 7 + 4];
+                float iyaw = inst_local[ii * 7 + 5];
+                float ipitch = inst_local[ii * 7 + 6];
                 if (u_tint >= 0) {
                     if (tint < 0.5f) glUniform3f(u_tint, 0.72f, 0.30f, 0.28f);
                     else if (tint < 1.5f) glUniform3f(u_tint, 0.30f, 0.75f, 0.85f);
                     else glUniform3f(u_tint, 0.45f, 0.42f, 0.40f);
                 }
                 float imodel[16], imvp[16];
-                mat4_model(imodel, t * 1.3f + (float)ii, t * 0.9f + (float)ii * 0.7f, 0.0f, is);
+                if (iyaw > 900.0f) mat4_model(imodel, t * 1.3f + (float)ii, t * 0.9f + (float)ii * 0.7f, 0.0f, is);
+                else mat4_model(imodel, ipitch, iyaw, 0.0f, is);
                 imodel[12] = ix; imodel[13] = iy; imodel[14] = iz;
                 mat4_mul(imvp, vp, imodel);
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, imvp);
@@ -1300,10 +1303,10 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
         return JNI_TRUE;
     }
     jsize len = (*env)->GetArrayLength(env, jdata);
-    int cnt = len / 5;
+    int cnt = len / 7;
     if (cnt > g_gl_instance_cap) {
         int new_cap = (cnt < 64) ? 64 : cnt;
-        float *nbuf = (float *)realloc(g_gl_instances, (size_t)new_cap * 5 * sizeof(float));
+        float *nbuf = (float *)realloc(g_gl_instances, (size_t)new_cap * 7 * sizeof(float));
         if (!nbuf) {
             pthread_mutex_unlock(&g_gl_state_mutex);
             return JNI_FALSE;
@@ -1312,7 +1315,7 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
         g_gl_instance_cap = new_cap;
     }
     if (cnt > 0) {
-        (*env)->GetFloatArrayRegion(env, jdata, 0, cnt * 4, g_gl_instances);
+        (*env)->GetFloatArrayRegion(env, jdata, 0, cnt * 7, g_gl_instances);
     }
     g_gl_instance_count = cnt;
     pthread_mutex_unlock(&g_gl_state_mutex);
