@@ -458,6 +458,7 @@ static size_t g_slot_icount[GL_MAX_SLOTS] = {0};
 static volatile int g_slot_dirty[GL_MAX_SLOTS] = {0};
 static int g_gl_pending_slot = 0;
 static float g_gl_atmo[3] = { 0.05f, 0.10f, 0.18f };
+static float g_gl_ground[3] = { 0.30f, 0.48f, 0.34f };
 static int g_gl_auto_spin = 1;
 static char *g_gl_vert_src = NULL;
 static char *g_gl_frag_src = NULL;
@@ -558,47 +559,84 @@ static const char *DEFAULT_VERT_GLSL =
     "layout(location = 0) in vec3 a_pos;\n"
     "layout(location = 1) in vec3 a_norm;\n"
     "uniform mat4 u_mvp;\n"
+    "uniform mat4 u_model;\n"
     "uniform float u_time;\n"
     "out vec3 v_norm;\n"
     "out vec3 v_pos;\n"
+    "out vec3 v_world;\n"
     "void main() {\n"
     "    v_norm = a_norm;\n"
     "    v_pos = a_pos;\n"
+    "    v_world = (u_model * vec4(a_pos, 1.0)).xyz;\n"
     "    gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
     "}\n";
 
+/* u_kind: 0 lit mesh, 1 terrain (biome palette+noise+slope), 2 emissive.
+   u_atmo = sky/horizon colour, u_ground = biome ground colour (gl_atmo). */
 static const char *DEFAULT_FRAG_GLSL =
     "#version 300 es\n"
     "precision highp float;\n"
     "in vec3 v_norm;\n"
     "in vec3 v_pos;\n"
+    "in vec3 v_world;\n"
     "uniform float u_time;\n"
     "uniform vec2 u_res;\n"
     "uniform vec3 u_tint;\n"
     "uniform float u_sky;\n"
     "uniform vec3 u_atmo;\n"
+    "uniform vec3 u_ground;\n"
+    "uniform vec3 u_cam;\n"
+    "uniform float u_kind;\n"
     "out vec4 fragColor;\n"
+    "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }\n"
+    "float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
+    "  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }\n"
     "void main() {\n"
     "    if (u_sky > 0.5) {\n"
     "        vec2 uv = gl_FragCoord.xy / u_res;\n"
-    "        vec3 col = mix(vec3(0.01,0.02,0.05), u_atmo, uv.y);\n"
+    "        vec3 zen = vec3(0.008,0.016,0.045);\n"
+    "        vec3 col = mix(u_atmo * 1.25, zen, smoothstep(0.50, 0.96, uv.y));\n"
+    "        col = mix(u_ground * 0.38 + u_atmo * 0.35, col, smoothstep(0.30, 0.52, uv.y));\n"
+    "        float horizon = exp(-abs(uv.y - 0.52) * 9.0);\n"
+    "        col += u_atmo * 0.85 * horizon;\n"
+    "        float sun = pow(max(0.0, 1.0 - length((uv - vec2(0.72,0.70)) * vec2(1.0,1.7))), 6.0);\n"
+    "        col += vec3(1.0,0.82,0.55) * sun * 0.55;\n"
     "        vec2 g = floor(gl_FragCoord.xy / 3.0);\n"
-    "        float h = fract(sin(dot(g, vec2(12.9898,78.233))) * 43758.5453);\n"
-    "        if (h > 0.997) col += vec3(0.9) * (0.5 + 0.5 * sin(u_time * 2.0 + h * 40.0));\n"
+    "        float h = hash(g);\n"
+    "        float starFade = smoothstep(0.56, 0.82, uv.y);\n"
+    "        if (h > 0.997) col += vec3(0.9) * starFade * (0.5 + 0.5 * sin(u_time * 2.0 + h * 40.0));\n"
     "        float neb = sin(uv.x * 6.0 + u_time * 0.02) * sin(uv.y * 5.0 - u_time * 0.015);\n"
-    "        col += vec3(0.03, 0.01, 0.06) * max(neb, 0.0);\n"
+    "        col += vec3(0.03, 0.01, 0.06) * max(neb, 0.0) * starFade;\n"
     "        fragColor = vec4(col, 1.0); return;\n"
     "    }\n"
     "    vec3 n = normalize(v_norm);\n"
     "    vec3 lightDir = normalize(vec3(0.6, 0.8, 1.0));\n"
     "    float diff = max(dot(n, lightDir), 0.0);\n"
     "    float hemi = 0.5 + 0.5 * n.y;\n"
-    "    vec3 viewDir = normalize(vec3(0.0, 0.25, 1.0));\n"
+    "    vec3 viewDir = normalize(u_cam - v_world);\n"
     "    vec3 hv = normalize(lightDir + viewDir);\n"
-    "    float spec = pow(max(dot(n, hv), 0.0), 42.0) * 0.55;\n"
-    "    float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35;\n"
+    "    float spec = pow(max(dot(n, hv), 0.0), 42.0);\n"
+    "    float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);\n"
     "    vec3 base = u_tint;\n"
-    "    vec3 col = base * (0.10 + 0.22 * hemi + 0.52 * diff) + spec * 0.45 + rim * vec3(0.22, 0.38, 0.52);\n"
+    "    vec3 col;\n"
+    "    if (u_kind > 1.5) { col = base * 1.75; }\n"
+    "    else if (u_kind > 0.5) {\n"
+    "        float hn = clamp((v_pos.y + 4.1) / 2.9, 0.0, 1.0);\n"
+    "        float nz = vnoise(v_pos.xz * 1.9) * 0.62 + vnoise(v_pos.xz * 5.3) * 0.38;\n"
+    "        vec3 low = u_ground * 0.42;\n"
+    "        vec3 mid = u_ground * (0.78 + 0.55 * nz);\n"
+    "        vec3 high = mix(u_ground, vec3(0.86,0.89,0.92), 0.62);\n"
+    "        base = hn < 0.55 ? mix(low, mid, hn / 0.55) : mix(mid, high, (hn - 0.55) / 0.45);\n"
+    "        float rock = smoothstep(0.86, 0.55, n.y);\n"
+    "        base = mix(base, vec3(0.34,0.32,0.30) * (0.7 + 0.6 * nz), rock * 0.75);\n"
+    "        col = base * (0.20 + 0.34 * hemi + 0.72 * diff) + spec * 0.06;\n"
+    "    } else {\n"
+    "        col = base * (0.17 + 0.31 * hemi + 0.66 * diff) + spec * 0.50\n"
+    "            + rim * vec3(0.30, 0.52, 0.72) * 0.85;\n"
+    "    }\n"
+    "    float dist = length(v_world - u_cam);\n"
+    "    float fogF = (1.0 - exp(-dist * 0.030)) * (u_kind > 1.5 ? 0.35 : 0.88);\n"
+    "    col = mix(col, u_atmo * 1.18 + vec3(0.015), fogF);\n"
     "    fragColor = vec4(col, 1.0);\n"
     "}\n";
 
@@ -912,6 +950,10 @@ static void *gl_render_thread(void *arg) {
             GLint u_tint = glGetUniformLocation(prog, "u_tint");
             GLint u_sky = glGetUniformLocation(prog, "u_sky");
             GLint u_atmo = glGetUniformLocation(prog, "u_atmo");
+            GLint u_ground = glGetUniformLocation(prog, "u_ground");
+            GLint u_cam = glGetUniformLocation(prog, "u_cam");
+            GLint u_kind = glGetUniformLocation(prog, "u_kind");
+            GLint u_model = glGetUniformLocation(prog, "u_model");
             GLint u_imp_pos = glGetUniformLocation(prog, "u_impact_pos");
             GLint u_imp_age = glGetUniformLocation(prog, "u_impact_time");
             float imp_x, imp_y, imp_z, imp_age;
@@ -940,6 +982,8 @@ static void *gl_render_thread(void *arg) {
 
             if (u_sky >= 0) glUniform1f(u_sky, 1.0f);
             if (u_atmo >= 0) glUniform3f(u_atmo, g_gl_atmo[0], g_gl_atmo[1], g_gl_atmo[2]);
+            if (u_ground >= 0) glUniform3f(u_ground, g_gl_ground[0], g_gl_ground[1], g_gl_ground[2]);
+            if (u_cam >= 0) glUniform3f(u_cam, cx, cy, cz);
             {
                 float ident[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, ident);
@@ -950,7 +994,9 @@ static void *gl_render_thread(void *arg) {
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
             }
             if (u_sky >= 0) glUniform1f(u_sky, 0.0f);
-            if (u_tint >= 0) glUniform3f(u_tint, 0.52f, 0.60f, 0.72f);
+            if (u_kind >= 0) glUniform1f(u_kind, 0.0f);
+            if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
+            if (u_tint >= 0) glUniform3f(u_tint, 0.64f, 0.72f, 0.84f);
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             for (int ii = 0; ii < inst_cnt; ii++) {
@@ -972,11 +1018,15 @@ static void *gl_render_thread(void *arg) {
                     else if (tint < 7.5f) glUniform3f(u_tint, 0.20f, 0.85f, 1.05f);
                     else glUniform3f(u_tint, 0.30f, 0.48f, 0.34f);
                 }
+                if (u_kind >= 0) glUniform1f(u_kind,
+                    tint > 7.5f ? 1.0f :
+                    ((tint > 2.5f && tint < 4.5f) || (tint > 6.5f && tint < 7.5f)) ? 2.0f : 0.0f);
                 float imodel[16], imvp[16];
                 if (iyaw > 900.0f) mat4_model(imodel, t * 1.3f + (float)ii, t * 0.9f + (float)ii * 0.7f, 0.0f, is);
                 else mat4_model(imodel, ipitch, iyaw, 0.0f, is);
                 imodel[12] = ix; imodel[13] = iy; imodel[14] = iz;
                 mat4_mul(imvp, vp, imodel);
+                if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, imodel);
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, imvp);
                 int islot = (int)(inst_local[ii * 8 + 7] + 0.5f);
                 if (islot > 0 && islot < GL_MAX_SLOTS && slot_vao[islot] && slot_idx_count[islot] > 0) {
@@ -1120,11 +1170,13 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
 
 JNIEXPORT void JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
-    JNIEnv *env, jobject thiz, jfloat r, jfloat g, jfloat b
+    JNIEnv *env, jobject thiz, jfloat r, jfloat g, jfloat b,
+    jfloat gr, jfloat gg, jfloat gb
 ) {
     (void)env; (void)thiz;
     pthread_mutex_lock(&g_gl_state_mutex);
     g_gl_atmo[0] = r; g_gl_atmo[1] = g; g_gl_atmo[2] = b;
+    g_gl_ground[0] = gr; g_gl_ground[1] = gg; g_gl_ground[2] = gb;
     pthread_mutex_unlock(&g_gl_state_mutex);
 }
 

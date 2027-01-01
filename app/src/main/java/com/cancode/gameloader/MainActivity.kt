@@ -91,7 +91,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeDeformGlMesh(cx: Float, cy: Float, cz: Float, radius: Float, depth: Float): Boolean
     private external fun nativeSetGlInstances(data: FloatArray?): Boolean
     private external fun nativeSetGlTargetFps(fps: Int)
-    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float)
+    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float, gr: Float, gg: Float, gb: Float)
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
@@ -390,6 +390,8 @@ class MainActivity : AppCompatActivity() {
                         gameHud.hudHull = obj.optDouble("hull", 1.0).toFloat()
                         gameHud.hudText = obj.optString("text", "")
                         gameHud.hudObjective = obj.optString("objective", "")
+                        gameHud.panelTitle = obj.optString("panelTitle", "")
+                        gameHud.panelLines = obj.optString("panel", "")
                         gameHud.retX = obj.optDouble("retX", -1.0).toFloat()
                         gameHud.retY = obj.optDouble("retY", -1.0).toFloat()
                         gameHud.retLock = obj.optBoolean("lock", false)
@@ -524,7 +526,10 @@ class MainActivity : AppCompatActivity() {
                         if (nativeLoaded) nativeSetGlAtmo(
                             obj.optDouble("r", 0.05).toFloat(),
                             obj.optDouble("g", 0.10).toFloat(),
-                            obj.optDouble("b", 0.18).toFloat())
+                            obj.optDouble("b", 0.18).toFloat(),
+                            obj.optDouble("gr", 0.30).toFloat(),
+                            obj.optDouble("gg", 0.48).toFloat(),
+                            obj.optDouble("gb", 0.34).toFloat())
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")

@@ -37,6 +37,8 @@ class GameHudView @JvmOverloads constructor(
     @Volatile var retX: Float = -1f
     @Volatile var retY: Float = -1f
     @Volatile var retLock: Boolean = false
+    @Volatile var panelTitle: String = ""
+    @Volatile var panelLines: String = ""
 
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 3f; color = Color.argb(160, 80, 200, 255)
@@ -89,6 +91,9 @@ class GameHudView @JvmOverloads constructor(
         // objective pill + aim reticle (native-owned HUD)
         if (hudObjective.isNotEmpty()) {
             label.textAlign = Paint.Align.CENTER; label.textSize = 25f
+            val maxTw = width * 0.92f - 36f
+            val rawTw = label.measureText(hudObjective)
+            if (rawTw > maxTw) label.textSize = 25f * maxTw / rawTw
             val tw = label.measureText(hudObjective)
             btnFill.color = Color.argb(150, 8, 12, 22)
             canvas.drawRoundRect(width/2f - tw/2f - 18f, height*0.155f, width/2f + tw/2f + 18f, height*0.155f + 44f, 18f, 18f, btnFill)
@@ -109,6 +114,29 @@ class GameHudView @JvmOverloads constructor(
             label.color = ring.color
             canvas.drawText(if (retLock) "LOCK" else "FREE", rx, ry + rr + 30f, label)
             label.color = Color.WHITE; ring.strokeWidth = 3f
+        }
+        // centre panel (shop / market / map / game over): native-owned,
+        // fed via hud_state panelTitle + panel (newline-separated lines)
+        if (panelTitle.isNotEmpty() || panelLines.isNotEmpty()) {
+            val lines = if (panelLines.isEmpty()) emptyList() else panelLines.split("\n")
+            val pw = width * 0.88f
+            val ph = 64f + lines.size * 40f
+            val px0 = (width - pw) / 2f; val py0 = height * 0.24f
+            btnFill.color = Color.argb(205, 4, 12, 26)
+            canvas.drawRoundRect(px0, py0, px0 + pw, py0 + ph, 18f, 18f, btnFill)
+            ring.color = Color.argb(200, 255, 190, 80); ring.strokeWidth = 3f
+            canvas.drawRoundRect(px0, py0, px0 + pw, py0 + ph, 18f, 18f, ring)
+            label.textAlign = Paint.Align.CENTER; label.textSize = 30f
+            label.color = Color.rgb(255, 190, 80)
+            canvas.drawText(panelTitle, width / 2f, py0 + 42f, label)
+            label.textAlign = Paint.Align.LEFT; label.textSize = 26f
+            label.color = Color.rgb(223, 244, 255)
+            lines.forEachIndexed { i, ln ->
+                canvas.drawText(ln, px0 + 26f, py0 + 86f + i * 40f, label)
+            }
+            label.color = Color.WHITE
+            btnFill.color = Color.argb(70, 20, 24, 40)
+            ring.color = Color.argb(160, 80, 200, 255)
         }
         // flight stick
         canvas.drawCircle(stickCx(), stickCy(), stickR(), ring)
