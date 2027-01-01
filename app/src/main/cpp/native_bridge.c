@@ -449,6 +449,7 @@ static pthread_mutex_t g_gl_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static float g_gl_cam[3] = { 0.0f, 0.0f, 4.0f };
 static float g_gl_rot[3] = { 0.4f, 0.0f, 0.0f };
 static float g_gl_scale = 1.0f;
+static float g_gl_atmo[3] = { 0.05f, 0.10f, 0.18f };
 static int g_gl_auto_spin = 1;
 static char *g_gl_vert_src = NULL;
 static char *g_gl_frag_src = NULL;
@@ -561,11 +562,12 @@ static const char *DEFAULT_FRAG_GLSL =
     "uniform vec2 u_res;\n"
     "uniform vec3 u_tint;\n"
     "uniform float u_sky;\n"
+    "uniform vec3 u_atmo;\n"
     "out vec4 fragColor;\n"
     "void main() {\n"
     "    if (u_sky > 0.5) {\n"
     "        vec2 uv = gl_FragCoord.xy / u_res;\n"
-    "        vec3 col = mix(vec3(0.01,0.02,0.05), vec3(0.05,0.10,0.18), uv.y);\n"
+    "        vec3 col = mix(vec3(0.01,0.02,0.05), u_atmo, uv.y);\n"
     "        vec2 g = floor(gl_FragCoord.xy / 3.0);\n"
     "        float h = fract(sin(dot(g, vec2(12.9898,78.233))) * 43758.5453);\n"
     "        if (h > 0.997) col += vec3(0.9) * (0.5 + 0.5 * sin(u_time * 2.0 + h * 40.0));\n"
@@ -861,6 +863,7 @@ static void *gl_render_thread(void *arg) {
             GLint u_res = glGetUniformLocation(prog, "u_res");
             GLint u_tint = glGetUniformLocation(prog, "u_tint");
             GLint u_sky = glGetUniformLocation(prog, "u_sky");
+            GLint u_atmo = glGetUniformLocation(prog, "u_atmo");
             GLint u_imp_pos = glGetUniformLocation(prog, "u_impact_pos");
             GLint u_imp_age = glGetUniformLocation(prog, "u_impact_time");
             float imp_x, imp_y, imp_z, imp_age;
@@ -888,6 +891,7 @@ static void *gl_render_thread(void *arg) {
             if (u_imp_age >= 0) glUniform1f(u_imp_age, imp_age);
 
             if (u_sky >= 0) glUniform1f(u_sky, 1.0f);
+            if (u_atmo >= 0) glUniform3f(u_atmo, g_gl_atmo[0], g_gl_atmo[1], g_gl_atmo[2]);
             {
                 float ident[16] = {2,0,0,0, 0,2,0,0, 0,0,0,0, -1,-1,0,1};
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, ident);
@@ -1048,6 +1052,16 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
     g_gl_rot[0] = rotX; g_gl_rot[1] = rotY; g_gl_rot[2] = rotZ;
     g_gl_scale = scale > 0.01f ? scale : 1.0f;
     g_gl_auto_spin = autoSpin ? 1 : 0;
+    pthread_mutex_unlock(&g_gl_state_mutex);
+}
+
+JNIEXPORT void JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
+    JNIEnv *env, jobject thiz, jfloat r, jfloat g, jfloat b
+) {
+    (void)env; (void)thiz;
+    pthread_mutex_lock(&g_gl_state_mutex);
+    g_gl_atmo[0] = r; g_gl_atmo[1] = g; g_gl_atmo[2] = b;
     pthread_mutex_unlock(&g_gl_state_mutex);
 }
 

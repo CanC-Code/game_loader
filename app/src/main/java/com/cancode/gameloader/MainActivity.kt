@@ -89,6 +89,7 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeDeformGlMesh(cx: Float, cy: Float, cz: Float, radius: Float, depth: Float): Boolean
     private external fun nativeSetGlInstances(data: FloatArray?): Boolean
     private external fun nativeSetGlTargetFps(fps: Int)
+    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float)
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
@@ -481,6 +482,20 @@ class MainActivity : AppCompatActivity() {
                             obj.optDouble("scale", 1.0).toFloat(),
                             obj.optBoolean("autoSpin", true)
                         )
+                        JSONObject().put("ok", true).put("runtime", "gles3").toString()
+                    } else if (obj.optString("action") == "file_mtime") {
+                        // Hot-reload groundwork: cartridge polls mtime, reloads on change.
+                        val rel = obj.optString("path", "")
+                        val base = java.io.File(currentWebDir).canonicalFile
+                        val f = java.io.File(base, rel).canonicalFile
+                        val okPath = f.path.startsWith(base.path)
+                        JSONObject().put("ok", okPath && f.exists())
+                            .put("mtime", if (okPath && f.exists()) f.lastModified() else 0L).toString()
+                    } else if (obj.optString("action") == "gl_atmo") {
+                        if (nativeLoaded) nativeSetGlAtmo(
+                            obj.optDouble("r", 0.05).toFloat(),
+                            obj.optDouble("g", 0.10).toFloat(),
+                            obj.optDouble("b", 0.18).toFloat())
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")
