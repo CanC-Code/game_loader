@@ -507,10 +507,16 @@ static int glb_find_int(const char *start, const char *end, const char *key, int
 
 /* Locate the Nth {...} object inside a named JSON array (e.g. "accessors":[...]) */
 static int glb_array_obj(const char *json, const char *arr_name, int idx, const char **o_start, const char **o_end) {
+    /* Require an array OF OBJECTS: "nodes" also appears as scenes:[{"nodes":[0,1]}],
+       which previously matched first and made every GLB load fail -> fallback cube. */
     char pat[64];
-    snprintf(pat, sizeof(pat), "\"%s\"", arr_name);
+    snprintf(pat, sizeof(pat), "\"%s\":[{", arr_name);
     const char *p = strstr(json, pat);
-    if (!p) return 0;
+    if (!p) {
+        snprintf(pat, sizeof(pat), "\"%s\": [{", arr_name);
+        p = strstr(json, pat);
+        if (!p) return 0;
+    }
     p = strchr(p, '[');
     if (!p) return 0;
     p++;
