@@ -627,20 +627,21 @@ static const char *DEFAULT_FRAG_GLSL =
     "        float nz = vnoise(v_pos.xz * 1.9) * 0.55 + vnoise(v_pos.xz * 5.3) * 0.30 + vnoise(v_pos.xz * 13.0) * 0.15;\n"
         "        float patchN = vnoise(v_pos.xz * 0.55 + 7.3);\n"
     "        vec3 low = u_ground * 0.42;\n"
-    "        vec3 mid = u_ground * (0.78 + 0.55 * nz);\n"
+    "        vec3 mid = u_ground * (0.55 + 0.95 * nz);\n"
     "        vec3 high = mix(u_ground, vec3(0.86,0.89,0.92), 0.62);\n"
     "        base = hn < 0.55 ? mix(low, mid, hn / 0.55) : mix(mid, high, (hn - 0.55) / 0.45);\n"
     "        float rock = 1.0 - smoothstep(0.55, 0.86, n.y);\n"
     "        base = mix(base, vec3(0.34,0.32,0.30) * (0.7 + 0.6 * nz), rock * 0.75);\n"
-        "        base = mix(base, base * vec3(1.25,1.05,0.62), smoothstep(0.58,0.78,patchN) * 0.55);\n"
-        "        base = mix(base, base * vec3(0.55,0.85,0.70), (1.0 - smoothstep(0.22,0.42,patchN)) * 0.45);\n"
-    "        col = base * (0.20 + 0.34 * hemi + 0.72 * diff) + spec * 0.06;\n"
+        "        base = mix(base, base * vec3(1.25,1.05,0.62), smoothstep(0.58,0.78,patchN) * 0.80);\n"
+        "        base = mix(base, base * vec3(0.55,0.85,0.70), (1.0 - smoothstep(0.22,0.42,patchN)) * 0.65);\n"
+    "        float detail = vnoise(v_world.xz * 6.0) * 0.5 + vnoise(v_world.xz * 18.0) * 0.5;\n"
+    "        col = base * (0.72 + 0.55 * detail) * (0.22 + 0.36 * hemi + 0.74 * diff) + spec * 0.06;\n"
     "    } else {\n"
-    "        col = base * (0.24 + 0.38 * hemi + 0.78 * diff) + spec * 0.50\n"
-    "            + rim * vec3(0.30, 0.52, 0.72) * 0.85;\n"
+    "        col = base * (0.16 + 0.30 * hemi + 0.62 * diff) + spec * 0.26\n"
+    "            + rim * vec3(0.30, 0.52, 0.72) * 0.42;\n"
     "    }\n"
     "    float dist = length(v_world - u_cam);\n"
-    "    float fogF = (1.0 - exp(-dist * 0.030)) * (u_kind > 1.5 ? 0.35 : 0.88);\n"
+    "    float fogF = (1.0 - exp(-dist * 0.016)) * (u_kind > 1.5 ? 0.30 : (u_kind > 0.5 ? 0.55 : 0.80));\n"
     "    col = mix(col, u_atmo * 1.18 + vec3(0.015), fogF);\n"
     "    fragColor = vec4(col, 1.0);\n"
     "}\n";
@@ -1037,7 +1038,7 @@ static void *gl_render_thread(void *arg) {
             if (u_sky >= 0) glUniform1f(u_sky, 0.0f);
             if (u_kind >= 0) glUniform1f(u_kind, 0.0f);
             if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
-            if (u_tint >= 0) glUniform3f(u_tint, 0.80f, 0.86f, 0.94f);
+            if (u_tint >= 0) glUniform3f(u_tint, 0.44f, 0.50f, 0.58f);
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             for (int ii = 0; ii < inst_cnt; ii++) {
@@ -1049,14 +1050,14 @@ static void *gl_render_thread(void *arg) {
                 float iyaw = inst_local[ii * 8 + 5];
                 float ipitch = inst_local[ii * 8 + 6];
                 if (u_tint >= 0) {
-                    if (tint < 0.5f) glUniform3f(u_tint, 0.72f, 0.30f, 0.28f);
-                    else if (tint < 1.5f) glUniform3f(u_tint, 0.30f, 0.75f, 0.85f);
-                    else if (tint < 2.5f) glUniform3f(u_tint, 0.45f, 0.42f, 0.40f);
+                    if (tint < 0.5f) glUniform3f(u_tint, 0.88f, 0.15f, 0.12f);
+                    else if (tint < 1.5f) glUniform3f(u_tint, 0.10f, 0.65f, 0.85f);
+                    else if (tint < 2.5f) glUniform3f(u_tint, 0.38f, 0.34f, 0.30f);
                     else if (tint < 3.5f) glUniform3f(u_tint, 0.65f, 0.95f, 1.10f);
                     else if (tint < 4.5f) glUniform3f(u_tint, 1.05f, 0.55f, 0.18f);
-                    else if (tint < 5.5f) glUniform3f(u_tint, 0.16f, 0.42f, 0.24f);
-                    else if (tint < 6.5f) glUniform3f(u_tint, 0.95f, 0.62f, 0.12f);
-                    else if (tint < 7.5f) glUniform3f(u_tint, 0.20f, 0.85f, 1.05f);
+                    else if (tint < 5.5f) glUniform3f(u_tint, 0.08f, 0.40f, 0.16f);
+                    else if (tint < 6.5f) glUniform3f(u_tint, 1.00f, 0.62f, 0.08f);
+                    else if (tint < 7.5f) glUniform3f(u_tint, 0.25f, 0.75f, 1.00f);
                     else glUniform3f(u_tint, 0.30f, 0.48f, 0.34f);
                 }
                 if (u_kind >= 0) glUniform1f(u_kind,
