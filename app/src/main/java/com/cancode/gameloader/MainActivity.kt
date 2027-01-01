@@ -91,7 +91,8 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeDeformGlMesh(cx: Float, cy: Float, cz: Float, radius: Float, depth: Float): Boolean
     private external fun nativeSetGlInstances(data: FloatArray?): Boolean
     private external fun nativeSetGlTargetFps(fps: Int)
-    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float, gr: Float, gg: Float, gb: Float)
+    private external fun nativeSetGlAtmo(r: Float, g: Float, b: Float, gr: Float, gg: Float, gb: Float, fog: Float)
+    private external fun nativeSetGlTexture(px: ByteArray, w: Int, h: Int): Boolean
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
@@ -523,6 +524,27 @@ class MainActivity : AppCompatActivity() {
                         val okPath = f.path.startsWith(base.path)
                         JSONObject().put("ok", okPath && f.exists())
                             .put("mtime", if (okPath && f.exists()) f.lastModified() else 0L).toString()
+                    } else if (obj.optString("action") == "gl_texture") {
+                        val rel = obj.optString("path", "").trim()
+                        val baseDir = File(currentWebDir).canonicalFile
+                        val target = File(baseDir, rel).canonicalFile
+                        if (currentWebDir.isBlank() || rel.isEmpty() ||
+                            !target.path.startsWith(baseDir.path + File.separator) || !target.isFile) {
+                            JSONObject().put("ok", false).put("error", "texture not found or outside cartridge").toString()
+                        } else {
+                            val bmp = android.graphics.BitmapFactory.decodeFile(target.absolutePath)
+                            if (bmp == null) {
+                                JSONObject().put("ok", false).put("error", "texture decode failed").toString()
+                            } else {
+                                val scaled = if (bmp.width > 1024 || bmp.height > 1024)
+                                    android.graphics.Bitmap.createScaledBitmap(bmp, 1024, 1024, true) else bmp
+                                val buf = java.nio.ByteBuffer.allocate(scaled.width * scaled.height * 4)
+                                scaled.copyPixelsToBuffer(buf)
+                                val ok = nativeLoaded && nativeSetGlTexture(buf.array(), scaled.width, scaled.height)
+                                JSONObject().put("ok", ok).put("runtime", "gles3")
+                                    .put("texture", rel).put("w", scaled.width).put("h", scaled.height).toString()
+                            }
+                        }
                     } else if (obj.optString("action") == "gl_atmo") {
                         if (nativeLoaded) nativeSetGlAtmo(
                             obj.optDouble("r", 0.05).toFloat(),
@@ -530,7 +552,8 @@ class MainActivity : AppCompatActivity() {
                             obj.optDouble("b", 0.18).toFloat(),
                             obj.optDouble("gr", 0.30).toFloat(),
                             obj.optDouble("gg", 0.48).toFloat(),
-                            obj.optDouble("gb", 0.34).toFloat())
+                            obj.optDouble("gb", 0.34).toFloat(),
+                            obj.optDouble("fog", 0.016).toFloat())
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "lua") {
                         val code = obj.optString("code", "")

@@ -461,6 +461,12 @@ static volatile int g_slot_dirty[GL_MAX_SLOTS] = {0};
 static int g_gl_pending_slot = 0;
 static float g_gl_atmo[3] = { 0.05f, 0.10f, 0.18f };
 static float g_gl_ground[3] = { 0.30f, 0.48f, 0.34f };
+static float g_gl_fog = 0.016f; /* gl_atmo fog density (weather) */
+/* Terrain texture (gl_texture): RGBA bytes queued from Kotlin, uploaded
+   on the GL thread; sampled by terrain kind in the default shader. */
+static unsigned char *g_gl_tex_pending = NULL;
+static int g_gl_tex_w = 0, g_gl_tex_h = 0;
+static volatile int g_gl_tex_dirty = 0;
 static int g_gl_auto_spin = 1;
 static char *g_gl_vert_src = NULL;
 static char *g_gl_frag_src = NULL;
@@ -589,6 +595,9 @@ static const char *DEFAULT_FRAG_GLSL =
     "uniform vec3 u_ground;\n"
     "uniform vec3 u_cam;\n"
     "uniform float u_kind;\n"
+    "uniform sampler2D u_tex;\n"
+    "uniform float u_texOn;\n"
+    "uniform float u_fog;\n"
     "out vec4 fragColor;\n"
     "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }\n"
     "float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
@@ -635,13 +644,15 @@ static const char *DEFAULT_FRAG_GLSL =
         "        base = mix(base, base * vec3(1.25,1.05,0.62), smoothstep(0.58,0.78,patchN) * 0.80);\n"
         "        base = mix(base, base * vec3(0.55,0.85,0.70), (1.0 - smoothstep(0.22,0.42,patchN)) * 0.65);\n"
     "        float detail = vnoise(v_world.xz * 6.0) * 0.5 + vnoise(v_world.xz * 18.0) * 0.5;\n"
+    "        vec3 texc = texture(u_tex, v_world.xz * 0.045).rgb;\n"
+    "        base = mix(base, texc * (0.45 + 0.85 * nz), u_texOn * 0.62);\n"
     "        col = base * (0.72 + 0.55 * detail) * (0.22 + 0.36 * hemi + 0.74 * diff) + spec * 0.06;\n"
     "    } else {\n"
     "        col = base * (0.16 + 0.30 * hemi + 0.62 * diff) + spec * 0.26\n"
     "            + rim * vec3(0.30, 0.52, 0.72) * 0.42;\n"
     "    }\n"
     "    float dist = length(v_world - u_cam);\n"
-    "    float fogF = (1.0 - exp(-dist * 0.016)) * (u_kind > 1.5 ? 0.30 : (u_kind > 0.5 ? 0.55 : 0.80));\n"
+    "    float fogF = (1.0 - exp(-dist * u_fog)) * (u_kind > 1.5 ? 0.30 : (u_kind > 0.5 ? 0.55 : 0.80));\n"
     "    col = mix(col, u_atmo * 1.18 + vec3(0.015), fogF);\n"
     "    fragColor = vec4(col, 1.0);\n"
     "}\n";
@@ -986,6 +997,33 @@ static void *gl_render_thread(void *arg) {
             mat4_mul(mvp, vp, model);
 
             glUseProgram(prog);
+            /* Upload queued terrain texture on GL thread */
+            static GLuint terrain_tex = 0;
+            if (g_gl_tex_dirty) {
+                pthread_mutex_lock(&g_gl_state_mutex);
+                unsigned char *px = g_gl_tex_pending; int tw = g_gl_tex_w, th = g_gl_tex_h;
+                g_gl_tex_pending = NULL; g_gl_tex_dirty = 0;
+                pthread_mutex_unlock(&g_gl_state_mutex);
+                if (px && tw > 0 && th > 0) {
+                    if (!terrain_tex) glGenTextures(1, &terrain_tex);
+                    glBindTexture(GL_TEXTURE_2D, terrain_tex);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                    glGenerateMipmap(GL_TEXTURE_2D);
+                    __android_log_print(ANDROID_LOG_INFO, "GameLoaderGL", "terrain texture %dx%d uploaded", tw, th);
+                }
+                if (px) free(px);
+            }
+            if (terrain_tex) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, terrain_tex); }
+            { GLint u_tex = glGetUniformLocation(prog, "u_tex");
+              GLint u_texOn = glGetUniformLocation(prog, "u_texOn");
+              GLint u_fog = glGetUniformLocation(prog, "u_fog");
+              if (u_tex >= 0) glUniform1i(u_tex, 0);
+              if (u_texOn >= 0) glUniform1f(u_texOn, terrain_tex ? 1.0f : 0.0f);
+              if (u_fog >= 0) glUniform1f(u_fog, g_gl_fog); }
             GLint u_mvp = glGetUniformLocation(prog, "u_mvp");
             GLint u_time = glGetUniformLocation(prog, "u_time");
             GLint u_res = glGetUniformLocation(prog, "u_res");
@@ -1058,10 +1096,11 @@ static void *gl_render_thread(void *arg) {
                     else if (tint < 5.5f) glUniform3f(u_tint, 0.08f, 0.40f, 0.16f);
                     else if (tint < 6.5f) glUniform3f(u_tint, 1.00f, 0.62f, 0.08f);
                     else if (tint < 7.5f) glUniform3f(u_tint, 0.25f, 0.75f, 1.00f);
-                    else glUniform3f(u_tint, 0.30f, 0.48f, 0.34f);
+                    else if (tint < 8.5f) glUniform3f(u_tint, 0.30f, 0.48f, 0.34f);
+                    else glUniform3f(u_tint, 0.62f, 0.66f, 0.72f); /* 9 cloud */
                 }
                 if (u_kind >= 0) glUniform1f(u_kind,
-                    tint > 7.5f ? 1.0f :
+                    tint > 8.5f ? 2.0f : tint > 7.5f ? 1.0f :
                     ((tint > 2.5f && tint < 4.5f) || (tint > 6.5f && tint < 7.5f)) ? 2.0f : 0.0f);
                 float imodel[16], imvp[16];
                 if (iyaw > 900.0f) mat4_model(imodel, t * 1.3f + (float)ii, t * 0.9f + (float)ii * 0.7f, 0.0f, is);
@@ -1222,7 +1261,7 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlState(
 JNIEXPORT void JNICALL
 Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
     JNIEnv *env, jobject thiz, jfloat r, jfloat g, jfloat b,
-    jfloat gr, jfloat gg, jfloat gb
+    jfloat gr, jfloat gg, jfloat gb, jfloat fog
 ) {
     (void)env; (void)thiz;
     pthread_mutex_lock(&g_gl_state_mutex);
@@ -1230,7 +1269,26 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlAtmo(
     if (isfinite(b)) g_gl_atmo[2] = b;
     if (isfinite(gr)) g_gl_ground[0] = gr; if (isfinite(gg)) g_gl_ground[1] = gg;
     if (isfinite(gb)) g_gl_ground[2] = gb;
+    if (isfinite(fog)) g_gl_fog = fog < 0.002f ? 0.002f : (fog > 0.08f ? 0.08f : fog);
     pthread_mutex_unlock(&g_gl_state_mutex);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_cancode_gameloader_MainActivity_nativeSetGlTexture(
+    JNIEnv *env, jobject thiz, jbyteArray jpx, jint w, jint h
+) {
+    (void)thiz;
+    if (!jpx || w <= 0 || h <= 0 || w > 4096 || h > 4096) return JNI_FALSE;
+    jsize len = (*env)->GetArrayLength(env, jpx);
+    if (len < (jsize)w * h * 4) return JNI_FALSE;
+    unsigned char *px = (unsigned char *)malloc((size_t)w * h * 4);
+    if (!px) return JNI_FALSE;
+    (*env)->GetByteArrayRegion(env, jpx, 0, w * h * 4, (jbyte *)px);
+    pthread_mutex_lock(&g_gl_state_mutex);
+    if (g_gl_tex_pending) free(g_gl_tex_pending);
+    g_gl_tex_pending = px; g_gl_tex_w = w; g_gl_tex_h = h; g_gl_tex_dirty = 1;
+    pthread_mutex_unlock(&g_gl_state_mutex);
+    return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL
