@@ -98,7 +98,7 @@ class GameHudView @JvmOverloads constructor(
 
     private fun emit() {
         val json = "{\"stickX\":$stickX,\"stickY\":$stickY,\"aimX\":$aimX,\"aimY\":$aimY," +
-            "\"fire\":${aimId >= 0},\"boost\":${"boost" in pressed}," +
+            "\"fire\":${aimId >= 0 && hypot(aimX, aimY) > 0.28f},\"boost\":${"boost" in pressed}," +
             "\"brake\":${"brake" in pressed},\"bomb\":${"bomb" in pressed}}"
         onInput?.invoke(json)
     }
@@ -118,7 +118,7 @@ class GameHudView @JvmOverloads constructor(
                 var handled = false
                 for (b in buttons) {
                     val cx = width * b.fx; val cy = height * b.fy
-                    val r = min(width, height) * b.fr * 1.25f
+                    val r = min(width, height) * b.fr * 1.5f
                     if (hypot(x - cx, y - cy) <= r) {
                         pressed.add(b.name); btnIds[id] = b.name; handled = true; break
                     }
@@ -155,12 +155,16 @@ class GameHudView @JvmOverloads constructor(
 
     private fun updateStick(x: Float, y: Float) {
         var dx = (x - stickCx()) / stickR(); var dy = (y - stickCy()) / stickR()
-        val m = hypot(dx, dy); if (m > 1f) { dx /= m; dy /= m }
-        stickX = dx; stickY = dy
+        var m = hypot(dx, dy); if (m > 1f) { dx /= m; dy /= m; m = 1f }
+        val dz = 0.12f
+        if (m < dz) { stickX = 0f; stickY = 0f }
+        else { val s = (m - dz) / (1f - dz) / m; stickX = dx * s; stickY = dy * s }
     }
     private fun updateAim(x: Float, y: Float) {
         var dx = (x - aimCx()) / aimR(); var dy = (y - aimCy()) / aimR()
-        val m = hypot(dx, dy); if (m > 1f) { dx /= m; dy /= m }
-        aimX = dx; aimY = dy
+        var m = hypot(dx, dy); if (m > 1f) { dx /= m; dy /= m; m = 1f }
+        val dz = 0.10f
+        if (m < dz) { aimX = 0f; aimY = 0f }
+        else { val s = (m - dz) / (1f - dz) / m; aimX = dx * s; aimY = dy * s }
     }
 }

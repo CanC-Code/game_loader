@@ -590,7 +590,7 @@ static const char *DEFAULT_FRAG_GLSL =
     "    float spec = pow(max(dot(n, hv), 0.0), 42.0) * 0.55;\n"
     "    float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0) * 0.35;\n"
     "    vec3 base = u_tint;\n"
-    "    vec3 col = base * (0.18 + 0.35 * hemi + 0.75 * diff) + spec + rim * vec3(0.45, 0.75, 1.0);\n"
+    "    vec3 col = base * (0.10 + 0.22 * hemi + 0.52 * diff) + spec * 0.45 + rim * vec3(0.22, 0.38, 0.52);\n"
     "    fragColor = vec4(col, 1.0);\n"
     "}\n";
 
@@ -922,7 +922,7 @@ static void *gl_render_thread(void *arg) {
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
             }
             if (u_sky >= 0) glUniform1f(u_sky, 0.0f);
-            if (u_tint >= 0) glUniform3f(u_tint, 0.62f, 0.66f, 0.72f);
+            if (u_tint >= 0) glUniform3f(u_tint, 0.40f, 0.46f, 0.56f);
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             for (int ii = 0; ii < inst_cnt; ii++) {
