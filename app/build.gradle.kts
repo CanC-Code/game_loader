@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 41
-        versionName = "5.18"
+        versionCode = 42
+        versionName = "5.19"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -129,8 +129,17 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
         done
     """.trimIndent(), "buildRustKernels", rustKernelsDir.absolutePath)
 }
+// CMakeLists checks EXISTS libgl_kernels.a at CONFIGURE time and (in CI)
+// FATAL_ERRORs if absent, so cargo must finish before configureCMake*
+// runs -- not merely before externalNativeBuild*/preBuild. AGP's
+// configureCMake* tasks do not depend on preBuild (issuetracker
+// 207403732; React Native wires the same explicit edge), so without
+// configureCMake/buildCMake here Gradle configured CMake first, found
+// no staticlib, and CI #145/#146 failed before any compilation, even
+// after the CMake path itself was corrected in 5.18.
 tasks.configureEach {
     if (name.startsWith("externalNativeBuild") || name.startsWith("generateJsonModel") ||
+        name.startsWith("configureCMake") || name.startsWith("buildCMake") ||
         name == "preBuild") {
         dependsOn(buildRustKernels)
     }
