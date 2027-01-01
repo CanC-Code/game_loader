@@ -43,8 +43,24 @@ internal fun MainActivity.evalLua(code: String): String {
         val globals = luaReplGlobals ?: makeLuaGlobals().also { luaReplGlobals = it }
         globals.STDOUT = ps
         globals.STDERR = ps
+        // Watchdog: instruction-count hook aborts runaway Lua loops.
+        try {
+            val dbg = globals.get("debug")
+            if (!dbg.isnil()) {
+                var ticks = 0
+                val hook = object : org.luaj.vm2.lib.ZeroArgFunction() {
+                    override fun call(): org.luaj.vm2.LuaValue {
+                        if (++ticks > 2000) throw org.luaj.vm2.LuaError("Lua watchdog: instruction limit (possible infinite loop)")
+                        return org.luaj.vm2.LuaValue.NIL
+                    }
+                }
+                dbg.get("sethook").call(hook, org.luaj.vm2.LuaValue.valueOf(""), org.luaj.vm2.LuaValue.valueOf(100000))
+            }
+        } catch (_: Throwable) {}
         val chunk = globals.load(code)
-        val res = chunk.call()
+        val res = try { chunk.call() } finally {
+            try { globals.get("debug").get("sethook").call() } catch (_: Throwable) {}
+        }
         ps.flush()
         val printed = buf.toString("UTF-8")
         when {

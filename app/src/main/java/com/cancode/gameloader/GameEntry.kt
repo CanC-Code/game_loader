@@ -80,6 +80,12 @@ class GameAdapter(
             android.app.AlertDialog.Builder(holder.itemView.context)
                 .setTitle("Details").setMessage(details)
                 .setPositiveButton("Play") { _, _ -> onPlay(entry) }
+                .setNeutralButton("★ Favorite") { _, _ ->
+                    val prefs = holder.itemView.context.getSharedPreferences("game_loader_prefs", android.content.Context.MODE_PRIVATE)
+                    val favs = (prefs.getStringSet("favorites", emptySet()) ?: emptySet()).toMutableSet()
+                    if (!favs.add(entry.name)) favs.remove(entry.name)
+                    prefs.edit().putStringSet("favorites", favs).apply()
+                }
                 .setNegativeButton("Close", null).show()
             true
         }

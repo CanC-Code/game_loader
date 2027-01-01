@@ -6,6 +6,15 @@ import json
 import runpy
 import contextlib
 import traceback
+import time
+
+_WATCHDOG_SECONDS = 30.0
+def _watchdog_tracer(deadline):
+    def tracer(frame, event, arg):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"script exceeded {_WATCHDOG_SECONDS:.0f}s watchdog (possible infinite loop)")
+        return tracer
+    return tracer
 
 SUPPORTED_EXTS = (".py", ".html", ".htm", ".js", ".lua", ".c")
 _BRIDGE_STATE = {"count": 0, "last": "ready"}
@@ -52,7 +61,11 @@ def run_script(script_path: str) -> str:
         _purge_game_modules(work_dir)
         os.chdir(work_dir)
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            runpy.run_path(script_path, run_name="__main__")
+            sys.settrace(_watchdog_tracer(time.monotonic() + _WATCHDOG_SECONDS))
+            try:
+                runpy.run_path(script_path, run_name="__main__")
+            finally:
+                sys.settrace(None)
     except SystemExit as e:
         # A game calling sys.exit()/exit() is quitting normally, not crashing
         # the host. Report the code instead of letting it propagate.
