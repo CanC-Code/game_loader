@@ -33,6 +33,10 @@ class GameHudView @JvmOverloads constructor(
     @Volatile var hudShield: Float = 1f
     @Volatile var hudHull: Float = 1f
     @Volatile var hudText: String = ""
+    @Volatile var hudObjective: String = ""
+    @Volatile var retX: Float = -1f
+    @Volatile var retY: Float = -1f
+    @Volatile var retLock: Boolean = false
 
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 3f; color = Color.argb(160, 80, 200, 255)
@@ -82,6 +86,30 @@ class GameHudView @JvmOverloads constructor(
         label.textSize = 26f
         canvas.drawText(hudText, 16f, 158f, label)
         label.textAlign = Paint.Align.CENTER
+        // objective pill + aim reticle (native-owned HUD)
+        if (hudObjective.isNotEmpty()) {
+            label.textAlign = Paint.Align.CENTER; label.textSize = 25f
+            val tw = label.measureText(hudObjective)
+            btnFill.color = Color.argb(150, 8, 12, 22)
+            canvas.drawRoundRect(width/2f - tw/2f - 18f, height*0.155f, width/2f + tw/2f + 18f, height*0.155f + 44f, 18f, 18f, btnFill)
+            label.color = Color.rgb(255, 190, 80)
+            canvas.drawText(hudObjective, width/2f, height*0.155f + 32f, label)
+            label.color = Color.WHITE
+        }
+        if (retX >= 0f && retY >= 0f) {
+            val rx = retX * width; val ry = retY * height; val rr = min(width, height) * 0.045f
+            ring.color = if (retLock) Color.rgb(255, 170, 60) else Color.rgb(60, 220, 255)
+            ring.strokeWidth = 4f
+            canvas.drawCircle(rx, ry, rr, ring)
+            canvas.drawLine(rx - rr*1.7f, ry, rx - rr*0.5f, ry, ring)
+            canvas.drawLine(rx + rr*0.5f, ry, rx + rr*1.7f, ry, ring)
+            canvas.drawLine(rx, ry - rr*1.7f, rx, ry - rr*0.5f, ring)
+            canvas.drawLine(rx, ry + rr*0.5f, rx, ry + rr*1.7f, ring)
+            label.textAlign = Paint.Align.CENTER; label.textSize = 24f
+            label.color = ring.color
+            canvas.drawText(if (retLock) "LOCK" else "FREE", rx, ry + rr + 30f, label)
+            label.color = Color.WHITE; ring.strokeWidth = 3f
+        }
         // flight stick
         canvas.drawCircle(stickCx(), stickCy(), stickR(), ring)
         canvas.drawCircle(stickCx() + stickX * stickR() * 0.55f,

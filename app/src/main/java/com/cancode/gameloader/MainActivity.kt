@@ -86,6 +86,8 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeGetSurfaceSize(): String
     private external fun nativeSetGlShader(vert: String?, frag: String?): Boolean
     private external fun nativeLoadGlMesh(path: String): Boolean
+    private external fun nativeLoadGlMeshSlot(path: String, slot: Int): Boolean
+    private external fun nativeSetGlTerrain(heights: FloatArray, grid: Int, extent: Float, slot: Int): Boolean
     private external fun nativeDeformGlMesh(cx: Float, cy: Float, cz: Float, radius: Float, depth: Float): Boolean
     private external fun nativeSetGlInstances(data: FloatArray?): Boolean
     private external fun nativeSetGlTargetFps(fps: Int)
@@ -93,7 +95,8 @@ class MainActivity : AppCompatActivity() {
     private external fun nativeSetGlState(
         camX: Float, camY: Float, camZ: Float,
         rotX: Float, rotY: Float, rotZ: Float,
-        scale: Float, autoSpin: Boolean
+        scale: Float, autoSpin: Boolean,
+        lookX: Float, lookY: Float, lookZ: Float
     )
     internal fun runC(code: String, workDir: String = currentWebDir): String =
         if (nativeLoaded) nativeRunC(code, workDir) else "C error: native library unavailable"
@@ -386,6 +389,10 @@ class MainActivity : AppCompatActivity() {
                         gameHud.hudShield = obj.optDouble("shield", 1.0).toFloat()
                         gameHud.hudHull = obj.optDouble("hull", 1.0).toFloat()
                         gameHud.hudText = obj.optString("text", "")
+                        gameHud.hudObjective = obj.optString("objective", "")
+                        gameHud.retX = obj.optDouble("retX", -1.0).toFloat()
+                        gameHud.retY = obj.optDouble("retY", -1.0).toFloat()
+                        gameHud.retLock = obj.optBoolean("lock", false)
                         if (obj.has("active")) {
                             val hudActive = obj.optBoolean("active", true)
                             gameHud.active = hudActive
@@ -400,7 +407,7 @@ class MainActivity : AppCompatActivity() {
                             JSONObject().put("ok", true).put("count", 0).toString()
                         } else {
                             val n = arr.length()
-                            val buf = FloatArray(n * 7)
+                            val buf = FloatArray(n * 8)
                             var k = 0
                             for (i in 0 until n) {
                                 val it = arr.optJSONArray(i) ?: continue
@@ -412,10 +419,22 @@ class MainActivity : AppCompatActivity() {
                                 buf[k++] = it.optDouble(4, 0.0).toFloat()
                                 buf[k++] = it.optDouble(5, 999.0).toFloat() // yaw; 999=auto-spin
                                 buf[k++] = it.optDouble(6, 0.0).toFloat() // pitch
+                                buf[k++] = it.optDouble(7, 0.0).toFloat() // mesh slot
                             }
                             val payload = if (k == buf.size) buf else buf.copyOf(k)
                             nativeSetGlInstances(payload)
-                            JSONObject().put("ok", true).put("count", k / 7).toString()
+                            JSONObject().put("ok", true).put("count", k / 8).toString()
+                        }
+                    } else if (obj.optString("action") == "gl_terrain") {
+                        val arr = obj.optJSONArray("heights")
+                        val grid = obj.optInt("grid", 0)
+                        if (arr == null || grid < 2 || arr.length() < grid * grid) {
+                            JSONObject().put("ok", false).put("error", "bad terrain").toString()
+                        } else {
+                            val h = FloatArray(grid * grid) { arr.optDouble(it, 0.0).toFloat() }
+                            val ok = nativeLoaded && nativeSetGlTerrain(h, grid,
+                                obj.optDouble("extent", 30.0).toFloat(), obj.optInt("slot", 4))
+                            JSONObject().put("ok", ok).put("runtime", "gles3").put("terrain", grid).toString()
                         }
                     } else if (obj.optString("action") == "gl_mesh") {
                         val rel = obj.optString("path", "").trim()
@@ -428,7 +447,8 @@ class MainActivity : AppCompatActivity() {
                             if (!target.path.startsWith(basePrefix) || !target.exists() || !target.isFile) {
                                 JSONObject().put("ok", false).put("error", "asset not found or outside cartridge").toString()
                             } else {
-                                val ok = nativeLoadGlMesh(target.absolutePath)
+                                val slot = obj.optInt("slot", 0)
+                                val ok = if (slot > 0) nativeLoadGlMeshSlot(target.absolutePath, slot) else nativeLoadGlMesh(target.absolutePath)
                                 JSONObject().put("ok", ok).put("runtime", "gles3").put("mesh", rel).toString()
                             }
                         }
@@ -486,7 +506,10 @@ class MainActivity : AppCompatActivity() {
                             obj.optDouble("rotY", 0.0).toFloat(),
                             obj.optDouble("rotZ", 0.0).toFloat(),
                             obj.optDouble("scale", 1.0).toFloat(),
-                            obj.optBoolean("autoSpin", true)
+                            obj.optBoolean("autoSpin", true),
+                            obj.optDouble("lookX", 0.0).toFloat(),
+                            obj.optDouble("lookY", -0.4).toFloat(),
+                            obj.optDouble("lookZ", -6.0).toFloat()
                         )
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "file_mtime") {
