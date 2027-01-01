@@ -52,7 +52,7 @@ class BridgeValidationTest {
         val sink = java.io.ByteArrayOutputStream()
         val chunks = mutableListOf<String>()
         val fwd = LuaLineForwarder(sink) { chunks.add(it) }
-        fwd.write("{"a":1}\npart".toByteArray())
+        fwd.write("{\"a\":1}\npart".toByteArray())
         assertEquals(listOf("{\"a\":1}\n"), chunks)
         fwd.write("ial\n".toByteArray())
         fwd.write("tail".toByteArray())
