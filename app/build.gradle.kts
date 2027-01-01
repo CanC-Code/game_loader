@@ -93,6 +93,10 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
     commandLine("bash", "-c", """
         set -euo pipefail
         if ! command -v cargo >/dev/null 2>&1; then
+          if [ "${'$'}{CI:-}" = "true" ]; then
+            echo "ERROR: cargo not found in CI; Rust kernels are required"
+            exit 1
+          fi
           echo "WARNING: cargo not found; building WITHOUT Rust kernels (bridge reports available:false)"
           exit 0
         fi
