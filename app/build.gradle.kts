@@ -18,8 +18,8 @@ android {
         applicationId = "com.cancode.gameloader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 55
-        versionName = "5.32"
+        versionCode = 57
+        versionName = "5.34"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -139,7 +139,7 @@ val buildRustKernels = tasks.register<Exec>("buildRustKernels") {
         ls -lh target/arm64-v8a/libgl_kernels.a target/x86_64/libgl_kernels.a
         for abi in arm64-v8a x86_64; do
           stage "symbols ${'$'}abi"
-          "${'$'}BIN/llvm-nm" "target/${'$'}abi/libgl_kernels.a" | grep -E ' T gl_(rust_version|bomb_damage|warp_fov|ai_skill|charge_damage|separation|landing_grade)${'$'}' || fail "symbols ${'$'}abi"
+          "${'$'}BIN/llvm-nm" "target/${'$'}abi/libgl_kernels.a" | grep -E ' T gl_(rust_version|falloff_curve|fov_curve|skill_curve|charge_curve|separation|grade_curve)${'$'}' || fail "symbols ${'$'}abi"
         done
         stage "done"
     """.trimIndent(), "buildRustKernels", rustKernelsDir.absolutePath)

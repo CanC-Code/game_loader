@@ -11,9 +11,13 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Native HUD + touch overlay. A regular View above the GLES3 SurfaceView:
- * predictable z-order, receives all gameplay touch, draws stick/buttons at
- * native refresh. Reports input state via [onInput] as JSON for the sim.
+ * Native HUD + touch overlay (engine 5.34, generic cartridge host).
+ * The engine knows NO game: meters, buttons, banner, reticle and stick
+ * labels are all declared by the cartridge (hud_layout / hud_state).
+ * Context is an opaque cartridge string; each declared button carries
+ * its own show/hide context sets, so visibility rules live in the zip.
+ * Legacy cartridges that send only pre-5.34 hud_state fields get a
+ * synthesized declaration from the compat shim in MainActivity.
  */
 // Panel line hit-test: lines start 48px below panel top, 40px each
 // (mirrors onDraw). Returns 1-based line, or 0 outside the line area.
@@ -23,31 +27,20 @@ internal fun panelTapLine(offsetY: Float, lineCount: Int): Int {
     return if (line in 1..lineCount) line else 0
 }
 
-internal data class HudBtn(val name: String, val fx: Float, val fy: Float, val fr: Float, val color: Int)
-// EMP/CAM/WING (v100), PAUSE (v102) and ROLL/DODGE (v103, Q/E/Shift)
-// were keyboard-only in the cartridge, so touch players could never
-// reach them; they ride the same emit JSON (edge-triggered booleans
-// the cartridge latches, roll held). PAUSE sits above CAM in the
-// right column; ROLL/DODGE sit above the flight stick on the left.
-// LOAD/FLEET/BENCH (v108, X/B/T) were the last keyboard-only actions;
-// they stack down the left edge and hide while a centre panel (shop/
-// map) is open so they never cover panel lines or steal panel taps.
-internal val HUD_BUTTONS = listOf(
-    HudBtn("pause", 0.89f, 0.565f, 0.048f, Color.rgb(255, 190, 110)),
-    HudBtn("cam", 0.89f, 0.64f, 0.048f, Color.rgb(170, 140, 255)),
-    HudBtn("wing", 0.735f, 0.64f, 0.048f, Color.rgb(255, 140, 190)),
-    HudBtn("emp", 0.735f, 0.715f, 0.048f, Color.rgb(0, 229, 255)),
-    HudBtn("boost", 0.89f, 0.715f, 0.060f, Color.rgb(255, 170, 60)),
-    HudBtn("brake", 0.735f, 0.79f, 0.060f, Color.rgb(90, 230, 190)),
-    HudBtn("bomb", 0.89f, 0.79f, 0.060f, Color.rgb(255, 170, 60)),
-    HudBtn("rollL", 0.11f, 0.645f, 0.048f, Color.rgb(105, 240, 174)),
-    HudBtn("rollR", 0.29f, 0.645f, 0.048f, Color.rgb(105, 240, 174)),
-    HudBtn("dodge", 0.20f, 0.56f, 0.048f, Color.rgb(255, 64, 129)),
-    HudBtn("stress", 0.11f, 0.30f, 0.048f, Color.rgb(255, 64, 129)),
-    HudBtn("fleet", 0.11f, 0.385f, 0.048f, Color.rgb(120, 170, 255)),
-    HudBtn("bench", 0.11f, 0.47f, 0.048f, Color.rgb(170, 120, 255))
+internal data class HudMeter(
+    val label: String, val value: Float, val color: Int,
+    val warnColor: Int = 0, val warnAbove: Float = 2f, val big: Boolean = false
 )
-internal val LOAD_BUTTONS = setOf("stress", "fleet", "bench")
+internal data class HudBtn(
+    val id: String, val label: String, val fx: Float, val fy: Float,
+    val fr: Float, val color: Int,
+    val show: Set<String> = emptySet(), val hide: Set<String> = emptySet(),
+    val hideOnPanel: Boolean = false
+)
+// Generic visibility: opaque context string, cartridge-declared sets.
+internal fun hudBtnVisible(b: HudBtn, context: String, panelOpen: Boolean): Boolean =
+    (b.show.isEmpty() || context in b.show) && context !in b.hide &&
+        !(panelOpen && b.hideOnPanel)
 
 class GameHudView @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null
@@ -61,30 +54,30 @@ class GameHudView @JvmOverloads constructor(
                 pressed.clear(); btnIds.clear()
                 stickId = -1; aimId = -1
                 stickX = 0f; stickY = 0f; aimX = 0f; aimY = 0f
+                meters = emptyList(); buttons = emptyList()
+                headline = ""; hudText = ""; banner = ""
+                retX = -1f; retY = -1f; retLabel = ""
+                panelTitle = ""; panelLines = ""; hudContext = ""
             }
         }
-    @Volatile var hudScore: Int = 0
-    @Volatile var hudShield: Float = 1f
-    @Volatile var hudHull: Float = 1f
-    // Resource meters (hud_state boost/heat/emp/charge, 0..1); -1 = not sent, hidden.
-    @Volatile var hudBoost: Float = -1f
-    @Volatile var hudHeat: Float = -1f
-    @Volatile var hudEmp: Float = -1f
-    // Charge-shot meter (hud_state charge, engine 5.16): dedicated key so
-    // cartridges need not append a charge tag to the objective pill text
-    // (which auto-shrinks to fit, shrinking all objective text with it).
-    @Volatile var hudCharge: Float = -1f
-    // Task progress (hud_state progress 0..1 + progressLabel); -1 hidden.
-    @Volatile var hudProgress: Float = -1f
-    @Volatile var hudProgressLabel: String = "TASK"
+    @Volatile var headline: String = ""
+    @Volatile var meters: List<HudMeter> = emptyList()
+    @Volatile var buttons: List<HudBtn> = emptyList()
     @Volatile var hudText: String = ""
-    @Volatile var hudObjective: String = ""
+    @Volatile var banner: String = ""
+    @Volatile var bannerColor: Int = Color.rgb(255, 190, 80)
     @Volatile var retX: Float = -1f
     @Volatile var retY: Float = -1f
-    @Volatile var retLock: Boolean = false
+    @Volatile var retScale: Float = 1f
+    @Volatile var retLabel: String = ""
+    @Volatile var retColor: Int = Color.rgb(60, 220, 255)
     @Volatile var panelTitle: String = ""
     @Volatile var panelLines: String = ""
-    @Volatile var hudContext: String = "" // 5.29 cartridge phase for context buttons
+    @Volatile var hudContext: String = "" // opaque cartridge context
+    @Volatile var stickLabel: String = ""
+    @Volatile var aimLabel: String = ""
+    @Volatile var aimSubLabel: String = ""
+    @Volatile var aimFireThreshold: Float = 0.28f
 
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 3f; color = Color.argb(160, 80, 200, 255)
@@ -110,56 +103,35 @@ class GameHudView @JvmOverloads constructor(
     private fun aimCy() = height * 0.885f
     private fun aimR() = min(width, height) * 0.10f
 
-    private val buttons = HUD_BUTTONS
-    private fun visibleButtons(): List<HudBtn> {
-        // 5.29 context declutter: LOAD/FLEET/BENCH only where they act
-        // (space/approach); combat buttons hidden landed. Unknown/empty
-        // context (older cartridges) keeps every button.
-        var vis = buttons.filter { it.name !in setOf("wing","fleet","bench") } // 5.30 assistance fleet dormant
-        if (panelLines.isNotEmpty()) vis = vis.filter { it.name !in LOAD_BUTTONS }
-        when (hudContext) {
-            "descent" -> vis = vis.filter { it.name !in LOAD_BUTTONS }
-            "landed" -> vis = vis.filter { it.name !in LOAD_BUTTONS &&
-                it.name !in setOf("wing","dodge","rollL","rollR","bomb","emp") }
-        }
-        return vis
-    }
+    private fun visibleButtons(): List<HudBtn> =
+        buttons.filter { hudBtnVisible(it, hudContext, panelLines.isNotEmpty()) }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (!active) return
-        // native meters + status (fed via hud_state bridge action)
+        // cartridge-declared meters (big = tall bar, else slim + label)
         val barW = width * 0.34f
-        btnFill.color = Color.argb(120, 10, 14, 24)
-        canvas.drawRect(16f, 92f, 16f + barW, 106f, btnFill)
-        knob.color = Color.rgb(60, 200, 255)
-        canvas.drawRect(16f, 92f, 16f + barW * hudShield.coerceIn(0f, 1f), 106f, knob)
-        canvas.drawRect(16f, 112f, 16f + barW, 126f, btnFill)
-        knob.color = Color.rgb(255, 170, 60)
-        canvas.drawRect(16f, 112f, 16f + barW * hudHull.coerceIn(0f, 1f), 126f, knob)
-        // boost / heat / EMP resource meters under shield+hull
-        var meterY = 132f
-        fun meter(frac: Float, rgb: Int, name: String) {
-            if (frac < 0f) return
+        var meterY = 92f
+        for (m in meters) {
+            val hgt = if (m.big) 14f else 10f
+            val col = if (m.warnColor != 0 && m.value > m.warnAbove) m.warnColor else m.color
             btnFill.color = Color.argb(120, 10, 14, 24)
-            canvas.drawRect(16f, meterY, 16f + barW, meterY + 10f, btnFill)
-            knob.color = rgb
-            canvas.drawRect(16f, meterY, 16f + barW * frac.coerceIn(0f, 1f), meterY + 10f, knob)
-            label.textAlign = Paint.Align.LEFT; label.textSize = 20f
-            label.color = rgb
-            canvas.drawText(name, 24f + barW, meterY + 10f, label)
-            label.color = Color.WHITE
-            meterY += 16f
+            canvas.drawRect(16f, meterY, 16f + barW, meterY + hgt, btnFill)
+            knob.color = col
+            canvas.drawRect(16f, meterY, 16f + barW * m.value.coerceIn(0f, 1f), meterY + hgt, knob)
+            if (m.label.isNotEmpty()) {
+                label.textAlign = Paint.Align.LEFT; label.textSize = 20f
+                label.color = col
+                canvas.drawText(m.label, 24f + barW, meterY + hgt, label)
+                label.color = Color.WHITE
+            }
+            meterY += hgt + (if (m.big) 6f else 6f)
         }
-        meter(hudBoost, Color.rgb(80, 230, 255), "BOOST")
-        meter(hudHeat, if (hudHeat > 0.7f) Color.rgb(255, 60, 60) else Color.rgb(255, 110, 170), "HEAT")
-        meter(hudEmp, Color.rgb(255, 200, 80), "EMP")
-        meter(hudCharge, Color.rgb(255, 213, 79), "CHG")
-        meter(hudProgress, Color.rgb(120, 255, 140), hudProgressLabel.ifEmpty { "TASK" })
+        if (meters.isEmpty()) meterY = 132f
         knob.color = Color.argb(200, 110, 90, 230)
         btnFill.color = Color.argb(70, 20, 24, 40)
         label.textAlign = Paint.Align.LEFT; label.textSize = 34f
-        canvas.drawText(hudScore.toString(), 16f, 78f, label)
+        if (headline.isNotEmpty()) canvas.drawText(headline, 16f, 78f, label)
         label.textSize = 26f
         // 5.29 fit hudText (was unclipped 26f, ran off right edge)
         var hudLine = hudText
@@ -172,34 +144,34 @@ class GameHudView @JvmOverloads constructor(
         }
         canvas.drawText(hudLine, 16f, meterY + 26f, label)
         label.textAlign = Paint.Align.CENTER
-        // objective pill + aim reticle (native-owned HUD)
-        if (hudObjective.isNotEmpty()) {
+        // banner pill + aim reticle (native-owned HUD)
+        if (banner.isNotEmpty()) {
             label.textAlign = Paint.Align.CENTER; label.textSize = 25f
             val maxTw = width * 0.92f - 36f
-            val rawTw = label.measureText(hudObjective)
+            val rawTw = label.measureText(banner)
             // Font floor (engine 5.17): unbounded shrink put the longest
-            // objectives (~110 chars) near 9.5px at 720w, unreadable.
+            // banners (~110 chars) near 9.5px at 720w, unreadable.
             // Floor at 15f and ellipsize the tail instead; cartridges
             // put core data first so truncation drops optional tags.
-            var objective = hudObjective
+            var bannerText = banner
             if (rawTw > maxTw) label.textSize = maxOf(15f, 25f * maxTw / rawTw)
-            if (label.measureText(objective) > maxTw) {
-                while (objective.length > 4 &&
-                    label.measureText(objective + "\u2026") > maxTw)
-                    objective = objective.dropLast(1)
-                objective += "\u2026"
+            if (label.measureText(bannerText) > maxTw) {
+                while (bannerText.length > 4 &&
+                    label.measureText(bannerText + "\u2026") > maxTw)
+                    bannerText = bannerText.dropLast(1)
+                bannerText += "\u2026"
             }
-            val tw = label.measureText(objective)
+            val tw = label.measureText(bannerText)
             btnFill.color = Color.argb(150, 8, 12, 22)
             pillTop = maxOf(height*0.155f, meterY + 58f) // 5.29 stack below meters+hudText
             canvas.drawRoundRect(width/2f - tw/2f - 18f, pillTop, width/2f + tw/2f + 18f, pillTop + 44f, 18f, 18f, btnFill)
-            label.color = Color.rgb(255, 190, 80)
-            canvas.drawText(objective, width/2f, pillTop + 32f, label)
+            label.color = bannerColor
+            canvas.drawText(bannerText, width/2f, pillTop + 32f, label)
             label.color = Color.WHITE
         }
         if (retX >= 0f && retY >= 0f) {
-            val rx = retX * width; val ry = retY * height; val rr = min(width, height) * 0.045f
-            ring.color = if (retLock) Color.rgb(255, 170, 60) else Color.rgb(60, 220, 255)
+            val rx = retX * width; val ry = retY * height; val rr = min(width, height) * 0.045f * retScale.coerceIn(0.4f, 1.5f) // 5.33 distance-scaled
+            ring.color = retColor
             ring.strokeWidth = 4f
             canvas.drawCircle(rx, ry, rr, ring)
             canvas.drawLine(rx - rr*1.7f, ry, rx - rr*0.5f, ry, ring)
@@ -208,10 +180,10 @@ class GameHudView @JvmOverloads constructor(
             canvas.drawLine(rx, ry + rr*0.5f, rx, ry + rr*1.7f, ring)
             label.textAlign = Paint.Align.CENTER; label.textSize = 24f
             label.color = ring.color
-            canvas.drawText(if (retLock) "LOCK" else "FREE", rx, ry + rr + 30f, label)
+            if (retLabel.isNotEmpty()) canvas.drawText(retLabel, rx, ry + rr + 30f * retScale.coerceIn(0.4f, 1.5f), label)
             label.color = Color.WHITE; ring.strokeWidth = 3f
         }
-        // centre panel (shop / market / map / game over): native-owned,
+        // centre panel: native-owned, cartridge text,
         // fed via hud_state panelTitle + panel (newline-separated lines)
         if (panelTitle.isNotEmpty() || panelLines.isNotEmpty()) {
             val lines = if (panelLines.isEmpty()) emptyList() else panelLines.split("\n")
@@ -226,7 +198,7 @@ class GameHudView @JvmOverloads constructor(
             // overflowed the 88%-width panel on long market/chapter/map
             // lines (~55-70 chars vs ~40 that fit at 720w), clipping the
             // buy price / chapter tail off-panel. Same contract as the
-            // objective pill: shrink to fit, 15f floor, ellipsize tail;
+            // banner pill: shrink to fit, 15f floor, ellipsize tail;
             // cartridges put core data first in each line.
             fun fitText(text: String, baseSize: Float, maxW: Float): String {
                 label.textSize = baseSize
@@ -253,43 +225,48 @@ class GameHudView @JvmOverloads constructor(
             btnFill.color = Color.argb(70, 20, 24, 40)
             ring.color = Color.argb(160, 80, 200, 255)
         }
-        // flight stick
+        // left stick
         canvas.drawCircle(stickCx(), stickCy(), stickR(), ring)
         canvas.drawCircle(stickCx() + stickX * stickR() * 0.55f,
             stickCy() + stickY * stickR() * 0.55f, stickR() * 0.42f, knob)
-        // fire/aim stick
+        // right stick
         canvas.drawCircle(aimCx(), aimCy(), aimR(), ring)
         canvas.drawCircle(aimCx() + aimX * aimR() * 0.5f,
             aimCy() + aimY * aimR() * 0.5f, aimR() * 0.45f, knob)
         label.textSize = aimR() * 0.34f
-        canvas.drawText("FIRE", aimCx(), aimCy() + label.textSize * 0.35f, label)
-        canvas.drawText("AIM", aimCx(), aimCy() + aimR() * 0.85f, label)
+        if (aimLabel.isNotEmpty()) canvas.drawText(aimLabel, aimCx(), aimCy() + label.textSize * 0.35f, label)
+        if (aimSubLabel.isNotEmpty()) canvas.drawText(aimSubLabel, aimCx(), aimCy() + aimR() * 0.85f, label)
+        if (stickLabel.isNotEmpty()) { label.textSize = stickR() * 0.26f
+            canvas.drawText(stickLabel, stickCx(), stickCy() + stickR() * 0.85f, label) }
         for (b in visibleButtons()) {
             val cx = width * b.fx; val cy = height * b.fy; val r = min(width, height) * b.fr
             canvas.drawCircle(cx, cy, r, btnFill)
-            ring.color = if (b.name in pressed) Color.WHITE else b.color
+            ring.color = if (b.id in pressed) Color.WHITE else b.color
             canvas.drawCircle(cx, cy, r, ring)
-            label.textSize = r * if (b.name.length > 3) 0.30f else 0.36f
-            val btnLabel = when (b.name) {
-                "rollL" -> "<ROLL"; "rollR" -> "ROLL>"; "stress" -> "LOAD"; else -> b.name.uppercase()
-            }
-            canvas.drawText(btnLabel, cx, cy + label.textSize * 0.35f, label)
+            label.textSize = r * if (b.label.length > 3) 0.30f else 0.36f
+            canvas.drawText(b.label, cx, cy + label.textSize * 0.35f, label)
         }
         ring.color = Color.argb(160, 80, 200, 255)
     }
 
     private fun emit() {
-        val json = "{\"stickX\":$stickX,\"stickY\":$stickY,\"aimX\":$aimX,\"aimY\":$aimY," +
-            "\"fire\":${aimId >= 0 && hypot(aimX, aimY) > 0.28f},\"boost\":${"boost" in pressed}," +
-            "\"brake\":${"brake" in pressed},\"bomb\":${"bomb" in pressed}," +
-            "\"emp\":${"emp" in pressed},\"cam\":${"cam" in pressed},\"wing\":${"wing" in pressed}," +
-            "\"pause\":${"pause" in pressed},\"rollL\":${"rollL" in pressed}," +
-            "\"rollR\":${"rollR" in pressed},\"dodge\":${"dodge" in pressed}," +
-            "\"stress\":${"stress" in pressed},\"fleet\":${"fleet" in pressed}," +
-            "\"bench\":${"bench" in pressed}," +
-            "\"panelTap\":$pendingPanelTap,\"panelFrac\":$pendingPanelFrac}"
+        // Generic input JSON: sticks + declared button ids (top-level for
+        // cartridge convenience and under "buttons"). Ids are sanitized
+        // [A-Za-z0-9_] at declaration time in MainActivity.
+        val sb = StringBuilder()
+        sb.append("{\"stickX\":").append(stickX).append(",\"stickY\":").append(stickY)
+        sb.append(",\"aimX\":").append(aimX).append(",\"aimY\":").append(aimY)
+        sb.append(",\"fire\":").append(aimId >= 0 && hypot(aimX, aimY) > aimFireThreshold)
+        for (b in buttons) sb.append(",\"").append(b.id).append("\":").append(b.id in pressed)
+        sb.append(",\"buttons\":{")
+        buttons.forEachIndexed { i, b ->
+            if (i > 0) sb.append(",")
+            sb.append("\"").append(b.id).append("\":").append(b.id in pressed)
+        }
+        sb.append("},\"panelTap\":").append(pendingPanelTap)
+        sb.append(",\"panelFrac\":").append(pendingPanelFrac).append("}")
         pendingPanelTap = 0; pendingPanelFrac = 0f // one emit per tap
-        onInput?.invoke(json)
+        onInput?.invoke(sb.toString())
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -305,7 +282,7 @@ class GameHudView @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val x = event.getX(idx); val y = event.getY(idx)
                 var handled = false
-                // Centre panel (shop/market/map) line tap: report 1-based
+                // Centre panel line tap: report 1-based
                 // line + x fraction once; cartridge decides what it means.
                 if (panelLines.isNotEmpty()) {
                     val pw = width * 0.88f; val px0 = (width - pw) / 2f
@@ -324,7 +301,7 @@ class GameHudView @JvmOverloads constructor(
                     val cx = width * b.fx; val cy = height * b.fy
                     val r = min(width, height) * b.fr * 1.7f // 5.29 smaller visual, same touch
                     if (hypot(x - cx, y - cy) <= r) {
-                        pressed.add(b.name); btnIds[id] = b.name; handled = true; break
+                        pressed.add(b.id); btnIds[id] = b.id; handled = true; break
                     }
                 }
                 if (!handled && y > height * 0.45f) {

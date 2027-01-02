@@ -99,8 +99,12 @@ internal fun bridgeStoredFpsCap(present: Boolean, value: Int): Int =
     if (present) value.coerceIn(0, 240) else 60
 internal fun bridgeRustOk(fn: String, argCount: Int): Boolean =
     argCount in 0..2 && fn in setOf(
-        "version", "bomb_damage", "warp_fov", "ai_skill",
-        "charge_damage", "separation", "landing_grade")
+        // 5.34 generic math kernels; legacy game-named aliases kept so
+        // pre-5.34 cartridges keep working (compat shim, no new logic).
+        "version", "falloff_curve", "fov_curve", "skill_curve",
+        "charge_curve", "separation", "grade_curve",
+        "bomb_damage", "warp_fov", "ai_skill",
+        "charge_damage", "landing_grade")
 
 /** C source with the stdin guard macro (engine 5.5): __STDIN_QUEUED is
  *  defined only when input was actually queued, so cartridge C can guard
@@ -114,6 +118,122 @@ internal fun cStdinSource(code: String, stdinText: String): String =
  *  {id, stream:true, done:false, chunk} before the final reply. */
 class BridgeStreamEmitter(private val onChunk: (String) -> Unit) {
     fun emit(chunk: String) = onChunk(chunk)
+}
+
+
+// ---- Generic HUD declaration parsing (engine 5.34) ----
+// Cartridges declare meters/buttons/reticle/banner; the engine only
+// draws what was declared. Colours arrive as 0xRRGGBB numbers or
+// [r,g,b] 0..255 arrays. Ids are restricted so emit JSON stays safe.
+internal fun bridgeHudColor(v: Any?, def: Int): Int = when (v) {
+    is Number -> android.graphics.Color.rgb(
+        (v.toInt() shr 16) and 0xFF, (v.toInt() shr 8) and 0xFF, v.toInt() and 0xFF)
+    is org.json.JSONArray -> if (v.length() >= 3) android.graphics.Color.rgb(
+        v.optInt(0, 255).coerceIn(0, 255), v.optInt(1, 255).coerceIn(0, 255),
+        v.optInt(2, 255).coerceIn(0, 255)) else def
+    else -> def
+}
+internal fun bridgeHudId(s: String): String =
+    s.filter { it.isLetterOrDigit() || it == '_' }.take(24)
+internal fun bridgeHudMeters(arr: org.json.JSONArray?): List<HudMeter> {
+    if (arr == null) return emptyList()
+    val out = mutableListOf<HudMeter>()
+    for (i in 0 until minOf(arr.length(), 12)) {
+        val m = arr.optJSONObject(i) ?: continue
+        out.add(HudMeter(
+            bridgeCapText(m.optString("label", ""), 16),
+            bridgeFiniteF(m.optDouble("value", 0.0), 0f, 0f, 1f),
+            bridgeHudColor(m.opt("color"), android.graphics.Color.WHITE),
+            if (m.has("warnColor")) bridgeHudColor(m.opt("warnColor"), 0) else 0,
+            bridgeFiniteF(m.optDouble("warnAbove", 2.0), 2f, 0f, 2f),
+            m.optBoolean("big", false)))
+    }
+    return out
+}
+internal fun bridgeHudButtons(arr: org.json.JSONArray?): List<HudBtn> {
+    if (arr == null) return emptyList()
+    val out = mutableListOf<HudBtn>()
+    for (i in 0 until minOf(arr.length(), 24)) {
+        val b = arr.optJSONObject(i) ?: continue
+        val id = bridgeHudId(b.optString("id", ""))
+        if (id.isEmpty() || out.any { it.id == id }) continue
+        fun ctxSet(key: String): Set<String> {
+            val a = b.optJSONArray(key) ?: return emptySet()
+            return (0 until minOf(a.length(), 16))
+                .map { bridgeCapText(a.optString(it, ""), 24) }
+                .filter { it.isNotEmpty() }.toSet()
+        }
+        out.add(HudBtn(id,
+            bridgeCapText(b.optString("label", id.uppercase()), 16),
+            bridgeFiniteF(b.optDouble("x", 0.5), 0.5f, 0f, 1f),
+            bridgeFiniteF(b.optDouble("y", 0.5), 0.5f, 0f, 1f),
+            bridgeFiniteF(b.optDouble("r", 0.05), 0.05f, 0.01f, 0.2f),
+            bridgeHudColor(b.opt("color"), android.graphics.Color.WHITE),
+            ctxSet("show"), ctxSet("hide"), b.optBoolean("hideOnPanel", false)))
+    }
+    return out
+}
+// Legacy compat shim: pre-5.34 cartridges sent fixed hud_state fields
+// (score/shield/hull/boost/heat/emp/charge/progress/objective/lock +
+// context phase) and relied on engine-baked buttons/meters. Map those
+// fields onto the generic declaration so old zips render identically.
+// New cartridges declare everything themselves and never touch this.
+internal fun legacyHudMeters(obj: JSONObject): List<HudMeter> {
+    val c = android.graphics.Color
+    val out = mutableListOf(
+        HudMeter("", bridgeFiniteF(obj.optDouble("shield", 1.0), 1f, 0f, 1f), c.rgb(60, 200, 255), big = true),
+        HudMeter("", bridgeFiniteF(obj.optDouble("hull", 1.0), 1f, 0f, 1f), c.rgb(255, 170, 60), big = true))
+    fun add(key: String, label: String, col: Int, warn: Int = 0, warnAbove: Float = 2f) {
+        val v = bridgeFiniteF(obj.optDouble(key, -1.0), -1f, -1f, 1f)
+        if (v >= 0f) out.add(HudMeter(label, v, col, warn, warnAbove))
+    }
+    add("boost", "BOOST", c.rgb(80, 230, 255))
+    add("heat", "HEAT", c.rgb(255, 110, 170), c.rgb(255, 60, 60), 0.7f)
+    add("emp", "EMP", c.rgb(255, 200, 80))
+    add("charge", "CHG", c.rgb(255, 213, 79))
+    val prog = bridgeFiniteF(obj.optDouble("progress", -1.0), -1f, -1f, 1f)
+    if (prog >= 0f) out.add(HudMeter(
+        bridgeCapText(obj.optString("progressLabel", "TASK"), 24).ifEmpty { "TASK" },
+        prog, c.rgb(120, 255, 140)))
+    return out
+}
+internal fun legacyHudButtons(): List<HudBtn> {
+    val c = android.graphics.Color
+    val load = setOf("descent", "landed") // hidden contexts (legacy rule)
+    return listOf(
+        HudBtn("pause", "PAUSE", 0.89f, 0.565f, 0.048f, c.rgb(255, 190, 110)),
+        HudBtn("cam", "CAM", 0.89f, 0.64f, 0.048f, c.rgb(170, 140, 255)),
+        HudBtn("wing", "WING", 0.735f, 0.64f, 0.048f, c.rgb(255, 140, 190),
+            hide = setOf("descent", "landed", "space", "approach")),
+        HudBtn("emp", "EMP", 0.735f, 0.715f, 0.048f, c.rgb(0, 229, 255), hide = setOf("landed")),
+        HudBtn("boost", "BOOST", 0.89f, 0.715f, 0.060f, c.rgb(255, 170, 60)),
+        HudBtn("brake", "BRAKE", 0.735f, 0.79f, 0.060f, c.rgb(90, 230, 190)),
+        HudBtn("bomb", "BOMB", 0.89f, 0.79f, 0.060f, c.rgb(255, 170, 60), hide = setOf("landed")),
+        HudBtn("rollL", "<ROLL", 0.11f, 0.645f, 0.048f, c.rgb(105, 240, 174), hide = setOf("landed")),
+        HudBtn("rollR", "ROLL>", 0.29f, 0.645f, 0.048f, c.rgb(105, 240, 174), hide = setOf("landed")),
+        HudBtn("dodge", "DODGE", 0.20f, 0.56f, 0.048f, c.rgb(255, 64, 129), hide = setOf("landed")),
+        HudBtn("stress", "LOAD", 0.11f, 0.30f, 0.048f, c.rgb(255, 64, 129),
+            hide = load, hideOnPanel = true),
+        HudBtn("fleet", "FLEET", 0.11f, 0.385f, 0.048f, c.rgb(120, 170, 255),
+            hide = setOf("descent", "landed", "space", "approach"), hideOnPanel = true),
+        HudBtn("bench", "BENCH", 0.11f, 0.47f, 0.048f, c.rgb(170, 120, 255),
+            hide = setOf("descent", "landed", "space", "approach"), hideOnPanel = true))
+}
+// Legacy instance material shim: pre-5.34 items carried a tint code
+// whose palette + shader kind lived in the engine. Map code ->
+// [r,g,b,kind,alpha] generic material so old zips render identically.
+internal fun legacyInstanceMaterial(tint: Float): FloatArray = when {
+    tint < 0.5f -> floatArrayOf(0.88f, 0.15f, 0.12f, 0f, 1f)
+    tint < 1.5f -> floatArrayOf(0.10f, 0.65f, 0.85f, 0f, 1f)
+    tint < 2.5f -> floatArrayOf(0.38f, 0.34f, 0.30f, 0f, 1f)
+    tint < 3.5f -> floatArrayOf(0.65f, 0.95f, 1.10f, 2f, 1f)
+    tint < 4.5f -> floatArrayOf(1.05f, 0.55f, 0.18f, 2f, 1f)
+    tint < 5.5f -> floatArrayOf(0.08f, 0.40f, 0.16f, 0f, 1f)
+    tint < 6.5f -> floatArrayOf(1.00f, 0.62f, 0.08f, 0f, 1f)
+    tint < 7.5f -> floatArrayOf(0.25f, 0.75f, 1.00f, 2f, 1f)
+    tint < 8.5f -> floatArrayOf(0.30f, 0.48f, 0.34f, 1f, 1f)
+    tint < 9.5f -> floatArrayOf(0.62f, 0.66f, 0.72f, 3f, 0.5f)
+    else -> floatArrayOf(0.30f, 0.48f, 0.34f, 4f, 1f)
 }
 
 class MainActivity : AppCompatActivity() {
@@ -573,44 +693,82 @@ class MainActivity : AppCompatActivity() {
                             bridgeFiniteF(obj.optDouble("depth", 0.45), 0.45f, -10f, 10f)
                         )
                         JSONObject().put("ok", ok).put("runtime", "gles3").put("deformed", ok).toString()
+                    } else if (obj.optString("action") == "hud_layout") {
+                        // 5.34 cartridge-declared HUD layout (buttons/sticks).
+                        gameHud.buttons = bridgeHudButtons(obj.optJSONArray("buttons"))
+                        gameHud.stickLabel = bridgeCapText(obj.optString("stickLabel", ""), 16)
+                        gameHud.aimLabel = bridgeCapText(obj.optString("aimLabel", ""), 16)
+                        gameHud.aimSubLabel = bridgeCapText(obj.optString("aimSubLabel", ""), 16)
+                        gameHud.aimFireThreshold =
+                            bridgeFiniteF(obj.optDouble("aimFireThreshold", 0.28), 0.28f, 0f, 1f)
+                        runOnUiThread { gameHud.invalidate() }
+                        JSONObject().put("ok", true).put("buttons", gameHud.buttons.size).toString()
                     } else if (obj.optString("action") == "hud_state") {
-                        gameHud.hudScore = obj.optInt("score", 0).coerceAtLeast(0)
-                        gameHud.hudShield = bridgeFiniteF(obj.optDouble("shield", 1.0), 1f, 0f, 1f)
-                        gameHud.hudHull = bridgeFiniteF(obj.optDouble("hull", 1.0), 1f, 0f, 1f)
-                        // Resource meters: absent (-1) hides the bar, so
-                        // older cartridges keep the exact previous HUD.
-                        gameHud.hudBoost = bridgeFiniteF(obj.optDouble("boost", -1.0), -1f, -1f, 1f)
-                        gameHud.hudHeat = bridgeFiniteF(obj.optDouble("heat", -1.0), -1f, -1f, 1f)
-                        gameHud.hudEmp = bridgeFiniteF(obj.optDouble("emp", -1.0), -1f, -1f, 1f)
-                        // Charge meter (engine 5.16): absent (-1) hides it;
-                        // older cartridges keep the exact previous HUD.
-                        gameHud.hudCharge = bridgeFiniteF(obj.optDouble("charge", -1.0), -1f, -1f, 1f)
-                        // Task progress: absent (-1) hides the bar.
-                        gameHud.hudProgress = bridgeFiniteF(obj.optDouble("progress", -1.0), -1f, -1f, 1f)
-                        gameHud.hudProgressLabel = bridgeCapText(obj.optString("progressLabel", "TASK"), 24)
+                        // Generic (5.34): headline/meters/banner/reticle declared
+                        // by the cartridge. Legacy fields map via the shim above.
+                        val generic = obj.has("meters") || obj.has("headline") ||
+                            obj.has("banner") || obj.has("reticle")
+                        gameHud.headline = if (obj.has("headline"))
+                            bridgeCapText(obj.optString("headline", ""), 64)
+                            else obj.optInt("score", 0).coerceAtLeast(0).toString()
+                        gameHud.meters = if (obj.has("meters"))
+                            bridgeHudMeters(obj.optJSONArray("meters"))
+                            else legacyHudMeters(obj)
+                        if (obj.has("buttons"))
+                            gameHud.buttons = bridgeHudButtons(obj.optJSONArray("buttons"))
+                        else if (!generic && gameHud.buttons.isEmpty()) {
+                            gameHud.buttons = legacyHudButtons()
+                            gameHud.aimLabel = "FIRE"; gameHud.aimSubLabel = "AIM"
+                        }
                         gameHud.hudText = bridgeCapText(obj.optString("text", ""), 512)
-                        gameHud.hudObjective = bridgeCapText(obj.optString("objective", ""), 512)
-                        gameHud.hudContext = bridgeCapText(obj.optString("context", ""), 24) // 5.29
+                        gameHud.banner = bridgeCapText(
+                            obj.optString("banner", obj.optString("objective", "")), 512)
+                        if (obj.has("bannerColor"))
+                            gameHud.bannerColor = bridgeHudColor(obj.opt("bannerColor"), gameHud.bannerColor)
+                        gameHud.hudContext = bridgeCapText(obj.optString("context", ""), 24)
                         gameHud.panelTitle = bridgeCapText(obj.optString("panelTitle", ""), 512)
                         gameHud.panelLines = bridgeCapText(obj.optString("panel", ""), 4096)
-                        gameHud.retX = bridgeFiniteF(obj.optDouble("retX", -1.0), -1f, -1f, 2f)
-                        gameHud.retY = bridgeFiniteF(obj.optDouble("retY", -1.0), -1f, -1f, 2f)
-                        gameHud.retLock = obj.optBoolean("lock", false)
+                        val ret = obj.optJSONObject("reticle")
+                        if (ret != null) {
+                            gameHud.retX = bridgeFiniteF(ret.optDouble("x", -1.0), -1f, -1f, 2f)
+                            gameHud.retY = bridgeFiniteF(ret.optDouble("y", -1.0), -1f, -1f, 2f)
+                            gameHud.retScale = bridgeFiniteF(ret.optDouble("scale", 1.0), 1f, 0.4f, 1.5f)
+                            gameHud.retLabel = bridgeCapText(ret.optString("label", ""), 16)
+                            gameHud.retColor = bridgeHudColor(ret.opt("color"),
+                                android.graphics.Color.rgb(60, 220, 255))
+                        } else {
+                            gameHud.retX = bridgeFiniteF(obj.optDouble("retX", -1.0), -1f, -1f, 2f)
+                            gameHud.retY = bridgeFiniteF(obj.optDouble("retY", -1.0), -1f, -1f, 2f)
+                            gameHud.retScale = bridgeFiniteF(obj.optDouble("reticleScale", 1.0), 1f, 0.4f, 1.5f)
+                            val locked = obj.optBoolean("lock", false)
+                            gameHud.retLabel = if (gameHud.retX >= 0f) (if (locked) "LOCK" else "FREE") else ""
+                            gameHud.retColor = if (locked) android.graphics.Color.rgb(255, 170, 60)
+                                else android.graphics.Color.rgb(60, 220, 255)
+                        }
                         if (obj.has("active")) {
                             val hudActive = obj.optBoolean("active", true)
-                            gameHud.active = hudActive
-                            if (!hudActive) runOnUiThread { gameHud.visibility = View.GONE }
+                            // Layout is declared before/with activation; clearing
+                            // on deactivate happens in the view setter, so apply
+                            // active=false only, never wipe a just-declared layout.
+                            if (!hudActive) {
+                                gameHud.active = false
+                                runOnUiThread { gameHud.visibility = View.GONE }
+                            } else gameHud.active = true
                         }
                         runOnUiThread { gameHud.invalidate() }
                         JSONObject().put("ok", true).toString()
                     } else if (obj.optString("action") == "gl_instances") {
+                        // Instance item: [x,y,z,scale,material,yaw,pitch,slot]
+                        // legacy (material = tint code, shim-mapped), or extended
+                        // generic material appended: [..., r,g,b,kind,alpha]
+                        // declared by the cartridge (engine 5.34).
                         val arr = obj.optJSONArray("items")
                         if (arr == null || arr.length() == 0) {
                             nativeSetGlInstances(null)
                             JSONObject().put("ok", true).put("count", 0).toString()
                         } else {
                             val n = minOf(arr.length(), 4096)
-                            val buf = FloatArray(n * 8)
+                            val buf = FloatArray(n * 13)
                             var k = 0
                             for (i in 0 until n) {
                                 val it = arr.optJSONArray(i) ?: continue
@@ -619,14 +777,25 @@ class MainActivity : AppCompatActivity() {
                                 buf[k++] = bridgeFiniteF(it.optDouble(1, 0.0), 0f, -100000f, 100000f)
                                 buf[k++] = bridgeFiniteF(it.optDouble(2, 0.0), 0f, -100000f, 100000f)
                                 buf[k++] = bridgeFiniteF(it.optDouble(3, 0.25), 0.25f, 0f, 1000f)
-                                buf[k++] = bridgeFiniteF(it.optDouble(4, 0.0), 0f, 0f, 16f)
+                                buf[k++] = bridgeFiniteF(it.optDouble(4, 0.0), 0f, 0f, 16f) // legacy tint / reserved
                                 buf[k++] = bridgeFiniteF(it.optDouble(5, 999.0), 999f, -10000f, 10000f) // yaw; 999=auto-spin
                                 buf[k++] = bridgeFiniteF(it.optDouble(6, 0.0), 0f, -100f, 100f) // pitch
                                 buf[k++] = bridgeFiniteF(it.optDouble(7, 0.0), 0f, 0f, 15f) // mesh slot
+                                if (it.length() >= 12) {
+                                    buf[k++] = bridgeFiniteF(it.optDouble(8, 1.0), 1f, 0f, 4f)
+                                    buf[k++] = bridgeFiniteF(it.optDouble(9, 1.0), 1f, 0f, 4f)
+                                    buf[k++] = bridgeFiniteF(it.optDouble(10, 1.0), 1f, 0f, 4f)
+                                    buf[k++] = bridgeFiniteF(it.optDouble(11, 0.0), 0f, 0f, 16f) // shader kind (cartridge-defined)
+                                    buf[k++] = if (it.length() >= 13)
+                                        bridgeFiniteF(it.optDouble(12, 1.0), 1f, 0f, 1f) else 1f
+                                } else {
+                                    val mat = legacyInstanceMaterial(buf[k - 4])
+                                    for (v in mat) buf[k++] = v
+                                }
                             }
                             val payload = if (k == buf.size) buf else buf.copyOf(k)
                             nativeSetGlInstances(payload)
-                            JSONObject().put("ok", true).put("count", k / 8).toString()
+                            JSONObject().put("ok", true).put("count", k / 13).toString()
                         }
                     } else if (obj.optString("action") == "gl_terrain") {
                         val arr = obj.optJSONArray("heights")
@@ -757,20 +926,29 @@ class MainActivity : AppCompatActivity() {
                                     .put("texture", rel).put("w", scaled.width).put("h", scaled.height).toString()
                             }
                         }
-                    } else if (obj.optString("action") == "gl_atmo") {
+                    } else if (obj.optString("action") == "gl_atmo" || obj.optString("action") == "gl_env") {
+                        // gl_env (5.34 generic): {sky:[r,g,b], ground:[r,g,b],
+                        // fog, params:[p0..p4]} cartridge-defined env params.
+                        // gl_atmo legacy fields map onto the same slots.
+                        val skyA = obj.optJSONArray("sky"); val gndA = obj.optJSONArray("ground")
+                        val parA = obj.optJSONArray("params")
+                        fun envF(arr: org.json.JSONArray?, idx: Int, key: String,
+                                 def: Double, lo: Float, hi: Float): Float =
+                            bridgeFiniteF(arr?.optDouble(idx, def) ?: obj.optDouble(key, def),
+                                def.toFloat(), lo, hi)
                         if (nativeLoaded) nativeSetGlAtmo(
-                            bridgeFiniteF(obj.optDouble("r", 0.05), 0.05f, 0f, 2f),
-                            bridgeFiniteF(obj.optDouble("g", 0.10), 0.10f, 0f, 2f),
-                            bridgeFiniteF(obj.optDouble("b", 0.18), 0.18f, 0f, 2f),
-                            bridgeFiniteF(obj.optDouble("gr", 0.30), 0.30f, 0f, 2f),
-                            bridgeFiniteF(obj.optDouble("gg", 0.48), 0.48f, 0f, 2f),
-                            bridgeFiniteF(obj.optDouble("gb", 0.34), 0.34f, 0f, 2f),
+                            envF(skyA, 0, "r", 0.05, 0f, 2f),
+                            envF(skyA, 1, "g", 0.10, 0f, 2f),
+                            envF(skyA, 2, "b", 0.18, 0f, 2f),
+                            envF(gndA, 0, "gr", 0.30, 0f, 2f),
+                            envF(gndA, 1, "gg", 0.48, 0f, 2f),
+                            envF(gndA, 2, "gb", 0.34, 0f, 2f),
                             bridgeFiniteF(obj.optDouble("fog", 0.016), 0.016f, 0f, 0.2f),
-                            bridgeFiniteF(obj.optDouble("water", 0.0), 0f, 0f, 1f),
-                            bridgeFiniteF(obj.optDouble("gravity", 1.0), 1f, 0.2f, 3f),
-                            bridgeFiniteF(obj.optDouble("aurora", 0.0), 0f, 0f, 1f),
-                            bridgeFiniteF(obj.optDouble("depth", 0.0), 0f, 0f, 1f), // 5.30
-                            bridgeFiniteF(obj.optDouble("horizon", 0.52), 0.52f, 0.05f, 0.95f))
+                            envF(parA, 0, "water", 0.0, 0f, 1f),
+                            envF(parA, 1, "gravity", 1.0, 0.2f, 3f),
+                            envF(parA, 2, "aurora", 0.0, 0f, 1f),
+                            envF(parA, 3, "depth", 0.0, 0f, 1f),
+                            envF(parA, 4, "horizon", 0.52, 0.05f, 0.95f))
                         JSONObject().put("ok", true).put("runtime", "gles3").toString()
                     } else if (obj.optString("action") == "lua" || obj.optString("action") == "c_file" || obj.optString("action") == "lua_file") {
                         // lua_file/c_file: execute a cartridge-contained source file

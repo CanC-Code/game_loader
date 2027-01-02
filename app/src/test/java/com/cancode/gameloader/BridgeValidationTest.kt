@@ -105,21 +105,53 @@ class BridgeValidationTest {
         e.emit("tail")
         assertEquals(listOf("{\"id\":\"c_elements\"}\n", "tail"), got)
     }
-    @Test fun hudButtonsUniqueAndPortraitOverlapFree() {
-        val names = HUD_BUTTONS.map { it.name }
+    @Test fun legacyHudButtonsUniqueAndPortraitOverlapFree() {
+        // Compat shim layout (pre-5.34 cartridges) keeps its geometry.
+        val btns = legacyHudButtons()
+        val names = btns.map { it.id }
         assertEquals(names.size, names.toSet().size)
         assertTrue("pause" in names)
         assertTrue("rollL" in names && "rollR" in names && "dodge" in names)
         assertTrue("stress" in names && "fleet" in names && "bench" in names)
-        // Portrait phone geometries: drawn circles must not overlap.
         for ((w, h) in listOf(720f to 1600f, 1080f to 2400f)) {
             val m = minOf(w, h)
-            for (i in HUD_BUTTONS.indices) for (j in i + 1 until HUD_BUTTONS.size) {
-                val a = HUD_BUTTONS[i]; val b = HUD_BUTTONS[j]
+            for (i in btns.indices) for (j in i + 1 until btns.size) {
+                val a = btns[i]; val b = btns[j]
                 val d = kotlin.math.hypot((a.fx - b.fx) * w, (a.fy - b.fy) * h)
-                assertTrue("${a.name}/${b.name} overlap at ${w}x$h", d >= (a.fr + b.fr) * m)
+                assertTrue("${a.id}/${b.id} overlap at ${w}x$h", d >= (a.fr + b.fr) * m)
             }
         }
+        // Legacy context rules now live in declared show/hide sets.
+        val byId = btns.associateBy { it.id }
+        assertEquals(false, hudBtnVisible(byId["stress"]!!, "descent", false))
+        assertEquals(true, hudBtnVisible(byId["stress"]!!, "space", false))
+        assertEquals(false, hudBtnVisible(byId["stress"]!!, "space", true))
+        assertEquals(false, hudBtnVisible(byId["bomb"]!!, "landed", false))
+        assertEquals(true, hudBtnVisible(byId["bomb"]!!, "descent", false))
+        assertEquals(false, hudBtnVisible(byId["wing"]!!, "space", false))
+    }
+    @Test fun genericHudVisibilityIsCartridgeDeclared() {
+        val b = HudBtn("jump", "JUMP", 0.5f, 0.5f, 0.05f, 0,
+            show = setOf("air"), hideOnPanel = true)
+        assertEquals(true, hudBtnVisible(b, "air", false))
+        assertEquals(false, hudBtnVisible(b, "ground", false))
+        assertEquals(false, hudBtnVisible(b, "air", true))
+        assertEquals("abc_1", bridgeHudId("a b!c_1"))
+    }
+    @Test fun legacyInstanceMaterialMapsTintCodes() {
+        assertEquals(3f, legacyInstanceMaterial(9f)[3], 0f) // cloud kind
+        assertEquals(0.5f, legacyInstanceMaterial(9f)[4], 0f)
+        assertEquals(4f, legacyInstanceMaterial(10f)[3], 0f) // planet kind
+        assertEquals(1f, legacyInstanceMaterial(8f)[3], 0f) // terrain kind
+        assertEquals(2f, legacyInstanceMaterial(3f)[3], 0f) // emissive
+        assertEquals(0f, legacyInstanceMaterial(0f)[3], 0f)
+    }
+    @Test fun rustGenericAndLegacyNamesAllowed() {
+        assertEquals(true, bridgeRustOk("falloff_curve", 2))
+        assertEquals(true, bridgeRustOk("bomb_damage", 2))
+        assertEquals(true, bridgeRustOk("grade_curve", 2))
+        assertEquals(false, bridgeRustOk("rm_rf", 1))
+        assertEquals(false, bridgeRustOk("falloff_curve", 3))
     }
     @Test fun panelTapLineHitTest() {
         assertEquals(0, panelTapLine(47f, 8))    // title area: no line

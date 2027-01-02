@@ -19,12 +19,12 @@
 // ---- Rust kernels (staticlib linked by CMake when CI built it) ----
 #ifdef GL_HAS_RUST
 extern int gl_rust_version(void);
-extern float gl_bomb_damage(float dist, float radius);
-extern float gl_warp_fov(float speed);
-extern float gl_ai_skill(float level, float perf);
-extern float gl_charge_damage(float charge, float base);
+extern float gl_falloff_curve(float dist, float radius);
+extern float gl_fov_curve(float speed);
+extern float gl_skill_curve(float level, float perf);
+extern float gl_charge_curve(float charge, float base);
 extern float gl_separation(float dist, float min_dist);
-extern float gl_landing_grade(float sink, float drift);
+extern float gl_grade_curve(float sink, float drift);
 #endif
 
 JNIEXPORT jboolean JNICALL
@@ -49,12 +49,14 @@ Java_com_cancode_gameloader_MainActivity_nativeRustCall(
     const char *fn = (*env)->GetStringUTFChars(env, jfn, NULL);
     if (fn == NULL) return NAN;
     float out = NAN;
-    if (strcmp(fn, "bomb_damage") == 0) out = gl_bomb_damage(a, b);
-    else if (strcmp(fn, "warp_fov") == 0) out = gl_warp_fov(a);
-    else if (strcmp(fn, "ai_skill") == 0) out = gl_ai_skill(a, b);
-    else if (strcmp(fn, "charge_damage") == 0) out = gl_charge_damage(a, b);
+    /* 5.34 generic math kernels; legacy game-named aliases are a
+       compat shim for pre-5.34 cartridges only. */
+    if (strcmp(fn, "falloff_curve") == 0 || strcmp(fn, "bomb_damage") == 0) out = gl_falloff_curve(a, b);
+    else if (strcmp(fn, "fov_curve") == 0 || strcmp(fn, "warp_fov") == 0) out = gl_fov_curve(a);
+    else if (strcmp(fn, "skill_curve") == 0 || strcmp(fn, "ai_skill") == 0) out = gl_skill_curve(a, b);
+    else if (strcmp(fn, "charge_curve") == 0 || strcmp(fn, "charge_damage") == 0) out = gl_charge_curve(a, b);
     else if (strcmp(fn, "separation") == 0) out = gl_separation(a, b);
-    else if (strcmp(fn, "landing_grade") == 0) out = gl_landing_grade(a, b);
+    else if (strcmp(fn, "grade_curve") == 0 || strcmp(fn, "landing_grade") == 0) out = gl_grade_curve(a, b);
     else if (strcmp(fn, "version") == 0) out = (float)gl_rust_version();
     (*env)->ReleaseStringUTFChars(env, jfn, fn);
     return out;
@@ -631,14 +633,19 @@ static volatile int g_slot_dirty[GL_MAX_SLOTS] = {0};
 static int g_gl_pending_slot = 0;
 static float g_gl_atmo[3] = { 0.05f, 0.10f, 0.18f };
 static float g_gl_ground[3] = { 0.30f, 0.48f, 0.34f };
-static float g_gl_fog = 0.016f; /* gl_atmo fog density (weather) */
-static float g_gl_water = 0.0f; /* gl_atmo water level 0..1 (biome) */
-static float g_gl_gravity = 1.0f; /* gl_atmo gravity (planet); 1 = neutral */
-static float g_gl_aurora = 0.0f; /* gl_atmo aurora front strength 0..1 */
-static float g_gl_depth = 0.0f; /* 5.30 atmosphere depth 0 vacuum..1 surface */
-static float g_gl_horizon = 0.52f; /* 5.30 horizon screen Y from pitch */
-/* Terrain texture (gl_texture): RGBA bytes queued from Kotlin, uploaded
-   on the GL thread; sampled by terrain kind in the default shader. */
+static float g_gl_fog = 0.016f; /* gl_env fog density */
+/* Cartridge-defined env params (gl_env params[0..4]); the engine
+   forwards them to shader uniforms u_water/u_gravity/u_aurora/
+   u_depth/u_horizon without interpreting them. Meanings (water
+   level, gravity, aurora, atmosphere depth, horizon) are defined
+   by each cartridge's own shader. */
+static float g_gl_water = 0.0f;
+static float g_gl_gravity = 1.0f;
+static float g_gl_aurora = 0.0f;
+static float g_gl_depth = 0.0f;
+static float g_gl_horizon = 0.52f;
+/* Scene texture (gl_texture): RGBA bytes queued from Kotlin, uploaded
+   on the GL thread; sampled by textured kinds in shaders. */
 static unsigned char *g_gl_tex_pending = NULL;
 static int g_gl_tex_w = 0, g_gl_tex_h = 0;
 static volatile int g_gl_tex_dirty = 0;
@@ -650,7 +657,7 @@ static volatile int g_gl_shader_dirty = 0;
 /* Dynamic GLB mesh upload state (mutex-guarded by g_gl_state_mutex) */
 /* Vertex stride 19 (5.31 skeletal): pos(3) + norm(3) + uv(2) +
    material baseColor(3) + joints(4) + weights(4).
-   uv.x=-1 / col.r=-1 sentinels = absent (cube, sky, terrain colour). */
+   uv.x=-1 / col.r=-1 sentinels = absent (cube, sky, untextured colour). */
 #define GL_VERT_STRIDE 19
 #define GL_MAX_BONES 32
 #define GL_MAX_CLIPS 8
@@ -684,12 +691,13 @@ static volatile int g_gl_mesh_dirty = 0;
 static float g_gl_impact_pos[3] = { 0.0f, 0.0f, 0.0f };
 static float g_gl_impact_age = 999.0f;
 /* Dynamic instance array (no fixed cap; grown with realloc under g_gl_state_mutex) */
-static float *g_gl_instances = NULL; /* x,y,z,scale,tint,yaw,pitch,slot (yaw>900 = auto-spin) */
+static float *g_gl_instances = NULL; /* stride 13: x,y,z,scale,reserved,yaw,pitch,slot,r,g,b,kind,alpha (yaw>900 = auto-spin) */
+#define GL_INST_STRIDE 13
 static int g_gl_instance_count = 0;
 static int g_gl_instance_cap = 0;
 static volatile int g_gl_target_fps = 60;
 
-/* Dynamic multi-mesh slot table (slot 0 = primary/terrain, 1+ = ship/planets/bosses) */
+/* Dynamic multi-mesh slot table (slot 0 = primary mesh, 1+ = cartridge meshes) */
 typedef struct {
     GLuint vao;
     GLuint vbo;
@@ -1244,8 +1252,14 @@ static const char *DEFAULT_VERT_GLSL =
     "    gl_Position = u_mvp * vec4(impP, 1.0);\n"
     "}\n";
 
-/* u_kind: 0 lit mesh, 1 terrain (biome palette+noise+slope), 2 emissive.
-   u_atmo = sky/horizon colour, u_ground = biome ground colour (gl_atmo). */
+/* Generic default fragment shader (engine 5.34): sky gradient, lit
+   material colour, textured kind, emissive kind, fog. NO game art:
+   planet/cloud/terrain/water/aurora shading belongs to cartridges,
+   supplied via gl_shader. Uniform interface (also what custom
+   cartridge shaders receive): u_tint instance material colour,
+   u_kind cartridge-defined material kind, u_atmo/u_ground env
+   colours, u_fog density, u_water/u_gravity/u_aurora/u_depth/
+   u_horizon cartridge env params, u_alpha instance alpha. */
 static const char *DEFAULT_FRAG_GLSL =
     "#version 300 es\n"
     "precision highp float;\n"
@@ -1273,10 +1287,8 @@ static const char *DEFAULT_FRAG_GLSL =
     "uniform vec3 u_impact_pos;\n"
     "uniform float u_impact_time;\n"
     "uniform float u_impact_on;\n"
+    "uniform float u_alpha;\n"
     "out vec4 fragColor;\n"
-    "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }\n"
-    "float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);\n"
-    "  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }\n"
     "void main() {\n"
     "    if (u_sky > 0.5) {\n"
     "        vec2 uv = gl_FragCoord.xy / u_res;\n"
@@ -1284,22 +1296,6 @@ static const char *DEFAULT_FRAG_GLSL =
     "        vec3 hor = mix(u_atmo * 0.35, u_atmo * 1.30 + vec3(0.10,0.08,0.05), u_depth);\n"
     "        vec3 col = mix(hor, zen, smoothstep(u_horizon, 0.98, uv.y));\n"
     "        col = mix(hor, col, smoothstep(u_horizon - 0.22, u_horizon, uv.y));\n"
-    "        float horizon = exp(-abs(uv.y - u_horizon) * (14.0 - 4.0 * u_depth));\n"
-    "        col += hor * 0.55 * horizon * u_depth;\n"
-    "        vec2 sunP = vec2(0.72, u_horizon + 0.20);\n"
-    "        float sunD = length((uv - sunP) * vec2(1.0,1.7));\n"
-    "        col += vec3(1.0,0.84,0.58) * (pow(max(0.0,1.0-sunD),6.0) * 0.5 + smoothstep(0.045,0.030,sunD) * 0.9);\n"
-    "        vec2 g = floor(gl_FragCoord.xy / 3.0);\n"
-    "        float h = hash(g);\n"
-    "        float starFade = smoothstep(u_horizon + 0.04, 0.85, uv.y) * (1.0 - u_depth) * (1.0 - u_depth);\n"
-    "        if (h > 0.997) col += vec3(0.9) * starFade * (0.5 + 0.5 * sin(u_time * 2.0 + h * 40.0));\n"
-    "        float neb = sin(uv.x * 6.0 + u_time * 0.02) * sin(uv.y * 5.0 - u_time * 0.015);\n"
-    "        col += vec3(0.03, 0.01, 0.06) * max(neb, 0.0) * starFade;\n"
-    "        float aurBand = smoothstep(0.58, 0.74, uv.y) * (1.0 - smoothstep(0.88, 1.0, uv.y));\n"
-    "        float aurWave = 0.5 + 0.5 * sin(uv.x * 22.0 + sin(uv.x * 7.0 - u_time * 0.35) * 2.4 + u_time * 0.22);\n"
-    "        float aurRay = 0.55 + 0.45 * sin(uv.x * 90.0 + u_time * 0.6);\n"
-    "        vec3 aurCol = mix(vec3(0.10, 0.85, 0.45), vec3(0.45, 0.20, 0.85), uv.y);\n"
-    "        col += aurCol * (aurBand * aurWave * aurRay * u_aurora * 0.55);\n"
     "        fragColor = vec4(col, 1.0); return;\n"
     "    }\n"
     "    vec3 n = normalize(v_norm);\n"
@@ -1311,74 +1307,19 @@ static const char *DEFAULT_FRAG_GLSL =
     "    float spec = pow(max(dot(n, hv), 0.0), 42.0);\n"
     "    float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);\n"
     "    vec3 base = u_tint;\n"
-    "    vec3 col;\n"
-    "    if (u_kind > 3.5) { vec3 sp = normalize(v_pos); " /* 5.30 planet kind */
-        "float cont = vnoise(sp.xz * 4.0 + sp.y * 3.0) * 0.6 + vnoise(sp.zy * 9.0 - sp.x * 5.0) * 0.4; "
-        "float land = smoothstep(0.46, 0.56, cont); "
-        "vec3 ocean = mix(vec3(0.02,0.10,0.28), vec3(0.05,0.30,0.48), cont); "
-        "vec3 terra = mix(u_ground * 0.55, u_ground * 1.25 + vec3(0.10,0.07,0.02), cont); "
-        "vec3 surf = mix(ocean, terra, land); "
-        "float ice = smoothstep(0.78, 0.92, abs(sp.y)); surf = mix(surf, vec3(0.88,0.92,0.96), ice); "
-        "float swirl = vnoise(sp.xz * 7.0 + vec2(u_time * 0.008, sp.y * 6.0)); "
-        "surf = mix(surf, vec3(0.94), smoothstep(0.62, 0.80, swirl) * 0.55); "
-        "float term = clamp(dot(n, lightDir) * 1.6 + 0.25, 0.04, 1.15); "
-        "float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0); "
-        "col = surf * term + u_atmo * fres * 1.4 + vec3(0.35,0.55,0.85) * fres * 0.35; "
-        "fragColor = vec4(col, 1.0); return; }\n"
-    "    if (u_kind > 2.5) { float cn = vnoise(v_pos.xz * 2.2 + v_pos.y * 1.6); " /* 5.30 soft cloud */
-        "float erode = smoothstep(0.18, 0.72, cn * 0.65 + max(n.y,0.0) * 0.45); "
-        "col = mix(vec3(0.46,0.50,0.58), vec3(0.97,0.96,0.93), clamp(0.30 + 0.70 * n.y + 0.30 * cn, 0.0, 1.0)); "
-        "float cd = length(v_world - u_cam); "
-        "col = mix(col, u_atmo * 1.18 + vec3(0.015), (1.0 - exp(-cd * u_fog)) * 0.85); "
-        "fragColor = vec4(col, 0.50 * erode); return; }\n"
-    "    else if (u_kind > 1.5) { col = base * 1.75; }\n"
-    "    else if (u_kind > 0.5) {\n"
-    "        float hn = clamp((v_pos.y + 4.1) / 2.9, 0.0, 1.0);\n"
-    "        float nz = vnoise(v_pos.xz * 1.9) * 0.55 + vnoise(v_pos.xz * 5.3) * 0.30 + vnoise(v_pos.xz * 13.0) * 0.15;\n"
-        "        float patchN = vnoise(v_pos.xz * 0.55 + 7.3);\n"
-    "        vec3 low = u_ground * 0.42;\n"
-    "        vec3 mid = u_ground * (0.55 + 0.95 * nz);\n"
-    "        vec3 high = mix(u_ground, vec3(0.86,0.89,0.92), 0.62);\n"
-    "        base = hn < 0.55 ? mix(low, mid, hn / 0.55) : mix(mid, high, (hn - 0.55) / 0.45);\n"
-    "        float rock = 1.0 - smoothstep(0.55, 0.86, n.y);\n"
-    "        base = mix(base, vec3(0.34,0.32,0.30) * (0.7 + 0.6 * nz), rock * 0.75);\n"
-        "        base = mix(base, base * vec3(1.25,1.05,0.62), smoothstep(0.58,0.78,patchN) * 0.80);\n"
-        "        base = mix(base, base * vec3(0.55,0.85,0.70), (1.0 - smoothstep(0.22,0.42,patchN)) * 0.65);\n"
-    "        float detail = vnoise(v_world.xz * 6.0) * 0.5 + vnoise(v_world.xz * 18.0) * 0.5;\n"
+    "    if (v_col.r >= 0.0) { vec3 matc = pow(clamp(v_col, 0.0, 1.0), vec3(0.4545));\n"
+    "        base = mix(u_tint, matc, 0.65); }\n"
+    "    if (u_kind > 0.5 && u_kind < 1.5) {\n"
     "        vec2 tuv = v_uv.x >= 0.0 ? v_uv : v_world.xz * 0.045;\n"
-    "        vec3 texc = texture(u_tex, tuv).rgb;\n"
-    "        base = mix(base, texc * (0.45 + 0.85 * nz), u_texOn * 0.78);\n"
-        "        float wl = 0.34 * u_water;\n"
-        "        float wmask = step(0.001, u_water) * (1.0 - smoothstep(wl - 0.015, wl + 0.015, hn));\n"
-        "        float ripple = vnoise(v_world.xz * 2.6 + vec2(u_time * 0.35, u_time * 0.22) * sqrt(max(u_gravity, 0.01))) * 0.6"
-        " + vnoise(v_world.xz * 7.0 - vec2(u_time * 0.5, 0.0)) * 0.4;\n"
-        "        vec3 waterC = mix(vec3(0.015, 0.10, 0.24), vec3(0.10, 0.45, 0.55),"
-        " clamp(hn / max(wl, 0.001), 0.0, 1.0));\n"
-        "        waterC += vec3(0.35, 0.45, 0.45) * pow(ripple, 6.0);\n"
-        "        base = mix(base, waterC, wmask);\n"
-        "        float foamBand = clamp(1.0 - abs(hn - wl) / 0.030, 0.0, 1.0) * step(0.001, u_water);\n"
-        "        float foam = foamBand * (0.45 + 0.55 * vnoise(v_world.xz * 9.0 + u_time * 0.6));\n"
-        "        base = mix(base, vec3(0.92, 0.96, 0.97), foam * 0.55);\n"
-        "        col = base * (0.72 + 0.55 * detail) * (0.22 + 0.36 * hemi + 0.74 * diff)"
-        " + spec * (0.06 + wmask * 0.55);\n"
-    "    } else {\n"
-    "        if (v_col.r >= 0.0) { vec3 matc = pow(clamp(v_col, 0.0, 1.0), vec3(0.4545));\n"
-    "            base = mix(u_tint, matc * 1.0, 0.65); }\n" /* 5.30 not blown white */
-    "        if (v_uv.x >= 0.0) { vec2 pg = abs(fract(v_uv * 6.0) - 0.5);\n"
-    "            float panel = smoothstep(0.46, 0.50, max(pg.x, pg.y));\n"
-    "            base *= 1.0 - panel * 0.16; }\n"
-    "        col = base * (0.24 + 0.30 * hemi + 0.62 * diff) + spec * 0.26\n"
+    "        base = mix(base, texture(u_tex, tuv).rgb, u_texOn * 0.78);\n"
+    "    }\n"
+    "    vec3 col = u_kind > 1.5 && u_kind < 2.5 ? base * 1.75\n"
+    "        : base * (0.24 + 0.30 * hemi + 0.62 * diff) + spec * 0.26\n"
     "            + rim * vec3(0.30, 0.52, 0.72) * 0.42;\n"
-    "    }\n"
-    "    if (u_impact_on > 0.5 && u_impact_time < 1.2) {\n"
-    "        float impD = distance(v_pos, u_impact_pos);\n"
-    "        float impGlow = exp(-impD * impD * 2.0) * exp(-u_impact_time * 3.0);\n"
-    "        col += vec3(1.0, 0.45, 0.15) * impGlow * 0.8;\n"
-    "    }\n"
     "    float dist = length(v_world - u_cam);\n"
-    "    float fogF = (1.0 - exp(-dist * u_fog * (0.75 + 0.25 * u_gravity))) * (u_kind > 1.5 ? 0.30 : (u_kind > 0.5 ? 0.92 : 0.80)) /* 5.30 terrain rim fogs out */;\n"
+    "    float fogF = 1.0 - exp(-dist * u_fog);\n"
     "    col = mix(col, u_atmo * 1.18 + vec3(0.015), fogF);\n"
-    "    fragColor = vec4(col, 1.0);\n"
+    "    fragColor = vec4(col, u_alpha);\n"
     "}\n";
 
 /* Minimal known-good fallback: if the rich default/custom shader ever
@@ -1506,7 +1447,7 @@ static void mat4_model(float *m, float rx, float ry, float rz, float s) {
 
 /* Conservative sphere-vs-frustum test (Gribb-Hartmann planes from the
    column-major view-projection). Radius is generous (mesh extents are
-   normalized, terrain/cloud instances are huge) so nothing visible is
+   normalized, far instances are huge) so nothing visible is
    culled; it only skips draw calls fully outside the view. */
 static int gl_sphere_visible(const float *vp, float x, float y, float z, float r) {
     for (int pl = 0; pl < 6; pl++) {
@@ -1634,9 +1575,9 @@ static void upload_skin(int slot, GLint u_bones, GLint u_skinOn) {
     glUniform1f(u_skinOn, 1.0f);
 }
 
-/* 5.30 procedural primitive slots: 10 planet sphere, 11 cloud puffs,
-   12 rock, 13 tree cone, 14 pad disc. Generated once into slot table;
-   cartridges instance them like GLB slots. No ship hulls borrowed. */
+/* Procedural primitive slots (generic shapes any cartridge may
+   instance like GLB slots): 10 sphere, 11 puff cluster, 12 rough
+   sphere, 13 cone, 14 disc. Generated once into the slot table. */
 static void prim_push(float **v, size_t *n, size_t *cap, uint16_t **ix, size_t *in, size_t *icap,
                       float x,float y,float z,float nx,float ny,float nz) {
     if (*n >= *cap) { *cap = *cap ? *cap*2 : 1024; *v = (float*)realloc(*v, *cap*GL_VERT_STRIDE*sizeof(float)); }
@@ -1669,7 +1610,7 @@ static void ensure_primitives(void) {
     for (int di=0;di<5;di++){ int slot=defs[di].slot; if (g_slot_verts[slot]) continue;
       float *v=NULL; size_t n=0,cap=0; uint16_t *ix=NULL; size_t in=0,icap=0;
       if (defs[di].kind==0) prim_sphere(&v,&n,&cap,&ix,&in,&icap,0,0,0,1.0f,1.0f,28,40,0.0f);
-      else if (defs[di].kind==1){ /* cloud: flattened puff cluster */
+      else if (defs[di].kind==1){ /* flattened puff cluster */
         prim_sphere(&v,&n,&cap,&ix,&in,&icap,0,0,0,0.85f,0.42f,12,18,0.06f);
         prim_sphere(&v,&n,&cap,&ix,&in,&icap,-0.75f,-0.08f,0.15f,0.55f,0.38f,10,14,0.06f);
         prim_sphere(&v,&n,&cap,&ix,&in,&icap,0.78f,-0.05f,-0.10f,0.60f,0.40f,10,14,0.06f);
@@ -1677,14 +1618,14 @@ static void ensure_primitives(void) {
         prim_sphere(&v,&n,&cap,&ix,&in,&icap,-0.30f,0.22f,-0.35f,0.45f,0.40f,10,14,0.06f);
       }
       else if (defs[di].kind==2) prim_sphere(&v,&n,&cap,&ix,&in,&icap,0,0,0,0.9f,0.8f,9,12,0.28f);
-      else if (defs[di].kind==3){ /* tree: cone canopy + trunk */
+      else if (defs[di].kind==3){ /* cone + stem */
         int base=(int)n; int seg=12;
         prim_push(&v,&n,&cap,&ix,&in,&icap,0,1.15f,0,0,1,0);
         for(int j=0;j<=seg;j++){float a=6.2831853f*j/seg;
           prim_push(&v,&n,&cap,&ix,&in,&icap,cosf(a)*0.62f,-0.25f,sinf(a)*0.62f,cosf(a)*0.7f,0.7f,sinf(a)*0.7f);}
         for(int j=0;j<seg;j++) prim_tri(&ix,&in,&icap,base,base+2+j,base+1+j);
         prim_sphere(&v,&n,&cap,&ix,&in,&icap,0,-0.65f,0,0.16f,2.2f,6,8,0.0f);
-      } else { /* pad disc */
+      } else { /* disc */
         int seg=28; int base=(int)n;
         prim_push(&v,&n,&cap,&ix,&in,&icap,0,0.06f,0,0,1,0);
         for(int j=0;j<=seg;j++){float a=6.2831853f*j/seg;
@@ -1950,40 +1891,40 @@ static void *gl_render_thread(void *arg) {
 
         if (prog) {
             float proj[16], view[16], model[16], vp[16], mvp[16];
-            mat4_perspective(proj, g_gl_fov * 0.0174533f, (float)w / (float)h, 0.25f, 280.0f); /* 5.30 planet limb fits */
+            mat4_perspective(proj, g_gl_fov * 0.0174533f, (float)w / (float)h, 0.25f, 280.0f); /* far plane */
             mat4_look_at(view, cx, cy, cz, g_gl_look[0], g_gl_look[1], g_gl_look[2]);
             mat4_model(model, rx, ry, rz, sc);
             mat4_mul(vp, proj, view);
             mat4_mul(mvp, vp, model);
 
             glUseProgram(prog);
-            /* Upload queued terrain texture on GL thread */
-            static GLuint terrain_tex = 0;
+            /* Upload queued scene texture on GL thread */
+            static GLuint scene_tex = 0;
             if (g_gl_tex_dirty) {
                 pthread_mutex_lock(&g_gl_state_mutex);
                 unsigned char *px = g_gl_tex_pending; int tw = g_gl_tex_w, th = g_gl_tex_h;
                 g_gl_tex_pending = NULL; g_gl_tex_dirty = 0;
                 pthread_mutex_unlock(&g_gl_state_mutex);
                 if (px && tw > 0 && th > 0) {
-                    if (!terrain_tex) glGenTextures(1, &terrain_tex);
-                    glBindTexture(GL_TEXTURE_2D, terrain_tex);
+                    if (!scene_tex) glGenTextures(1, &scene_tex);
+                    glBindTexture(GL_TEXTURE_2D, scene_tex);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
                     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
                     glGenerateMipmap(GL_TEXTURE_2D);
-                    __android_log_print(ANDROID_LOG_INFO, "GameLoaderGL", "terrain texture %dx%d uploaded", tw, th);
+                    __android_log_print(ANDROID_LOG_INFO, "GameLoaderGL", "scene texture %dx%d uploaded", tw, th);
                 }
                 if (px) free(px);
             }
-            if (terrain_tex) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, terrain_tex); }
+            if (scene_tex) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, scene_tex); }
             /* Uniform locations cached per program (was ~14 driver
                lookups every frame); refreshed only when prog changes. */
             static GLuint u_prog_cached = 0;
             static GLint u_tex, u_texOn, u_fog, u_water, u_gravity, u_aurora, u_depth, u_horizon, u_mvp, u_time, u_res, u_tint,
                          u_sky, u_atmo, u_ground, u_cam, u_kind, u_model,
-                         u_imp_pos, u_imp_age, u_imp_on, u_bones, u_skinOn;
+                         u_imp_pos, u_imp_age, u_imp_on, u_bones, u_skinOn, u_alpha;
             if (u_prog_cached != prog) {
                 u_prog_cached = prog;
                 u_tex = glGetUniformLocation(prog, "u_tex");
@@ -2009,9 +1950,10 @@ static void *gl_render_thread(void *arg) {
                 u_imp_on = glGetUniformLocation(prog, "u_impact_on");
                 u_bones = glGetUniformLocation(prog, "u_bones[0]");
                 u_skinOn = glGetUniformLocation(prog, "u_skinOn");
+                u_alpha = glGetUniformLocation(prog, "u_alpha");
             }
             if (u_tex >= 0) glUniform1i(u_tex, 0);
-            if (u_texOn >= 0) glUniform1f(u_texOn, terrain_tex ? 1.0f : 0.0f);
+            if (u_texOn >= 0) glUniform1f(u_texOn, scene_tex ? 1.0f : 0.0f);
             if (u_fog >= 0) glUniform1f(u_fog, g_gl_fog);
             if (u_water >= 0) glUniform1f(u_water, g_gl_water);
             if (u_gravity >= 0) glUniform1f(u_gravity, g_gl_gravity);
@@ -2028,12 +1970,12 @@ static void *gl_render_thread(void *arg) {
             inst_cnt = g_gl_instance_count;
             if (inst_cnt > 0 && g_gl_instances) {
                 if (inst_cnt > inst_buf_cap) {
-                    float *nb = (float *)realloc(inst_buf, (size_t)inst_cnt * 8 * sizeof(float));
+                    float *nb = (float *)realloc(inst_buf, (size_t)inst_cnt * GL_INST_STRIDE * sizeof(float));
                     if (nb) { inst_buf = nb; inst_buf_cap = inst_cnt; }
                 }
                 if (inst_cnt <= inst_buf_cap) {
                     inst_local = inst_buf;
-                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * 8 * sizeof(float));
+                    memcpy(inst_local, g_gl_instances, (size_t)inst_cnt * GL_INST_STRIDE * sizeof(float));
                 } else inst_cnt = 0;
             }
             pthread_mutex_unlock(&g_gl_state_mutex);
@@ -2067,49 +2009,44 @@ static void *gl_render_thread(void *arg) {
             if (u_sky >= 0) glUniform1f(u_sky, 0.0f);
             if (u_kind >= 0) glUniform1f(u_kind, 0.0f);
             if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
-            if (u_tint >= 0) glUniform3f(u_tint, 0.34f, 0.40f, 0.48f); /* 5.30 steel, not white */
+            if (u_tint >= 0) glUniform3f(u_tint, 0.34f, 0.40f, 0.48f); /* default material */
+            if (u_alpha >= 0) glUniform1f(u_alpha, 1.0f);
             if (u_imp_on >= 0) glUniform1f(u_imp_on, 1.0f); /* primary mesh only */
             upload_skin(0, u_bones, u_skinOn);
             glBindVertexArray(vao);
             glDrawElements(GL_TRIANGLES, active_idx_count, GL_UNSIGNED_SHORT, 0);
             if (u_imp_on >= 0) glUniform1f(u_imp_on, 0.0f);
-            int last_tint_bucket = -999, last_kind = -999, bound_slot = 0, skin_slot = -2;
+            float last_mat[5] = {-999,-999,-999,-999,-999};
+            int bound_slot = 0, skin_slot = -2;
             for (int pass = 0; pass < 2; pass++) {
               if (pass == 1) { glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE); }
             for (int ii = 0; ii < inst_cnt; ii++) {
-                { float _t9 = inst_local[ii * 8 + 4]; int _cloud = (_t9 > 8.5f && _t9 < 9.5f); if ((pass == 0 && _cloud) || (pass == 1 && !_cloud)) continue; } /* 5.30 */
-                float ix = inst_local[ii * 8 + 0];
-                float iy = inst_local[ii * 8 + 1];
-                float iz = inst_local[ii * 8 + 2];
-                float is = inst_local[ii * 8 + 3];
-                float tint = inst_local[ii * 8 + 4];
-                float iyaw = inst_local[ii * 8 + 5];
-                float ipitch = inst_local[ii * 8 + 6];
+                const float *inst = inst_local + ii * GL_INST_STRIDE;
+                int translucent = inst[12] < 0.999f; /* cartridge-declared alpha */
+                if ((pass == 0 && translucent) || (pass == 1 && !translucent)) continue;
+                float ix = inst[0];
+                float iy = inst[1];
+                float iz = inst[2];
+                float is = inst[3];
+                float iyaw = inst[5];
+                float ipitch = inst[6];
                 /* Frustum cull fully-offscreen instances (radius generous:
                    normalized mesh ~1 unit x scale, plus margin). */
                 if (!gl_sphere_visible(vp, ix, iy, iz, fabsf(is) * 3.0f + 0.5f)) {
                     cull_culled++; continue;
                 }
                 cull_drawn++;
-                int tint_bucket = (int)(tint + 0.5f);
-                if (u_tint >= 0 && tint_bucket != last_tint_bucket) {
-                    last_tint_bucket = tint_bucket;
-                    if (tint < 0.5f) glUniform3f(u_tint, 0.88f, 0.15f, 0.12f);
-                    else if (tint < 1.5f) glUniform3f(u_tint, 0.10f, 0.65f, 0.85f);
-                    else if (tint < 2.5f) glUniform3f(u_tint, 0.38f, 0.34f, 0.30f);
-                    else if (tint < 3.5f) glUniform3f(u_tint, 0.65f, 0.95f, 1.10f);
-                    else if (tint < 4.5f) glUniform3f(u_tint, 1.05f, 0.55f, 0.18f);
-                    else if (tint < 5.5f) glUniform3f(u_tint, 0.08f, 0.40f, 0.16f);
-                    else if (tint < 6.5f) glUniform3f(u_tint, 1.00f, 0.62f, 0.08f);
-                    else if (tint < 7.5f) glUniform3f(u_tint, 0.25f, 0.75f, 1.00f);
-                    else if (tint < 8.5f) glUniform3f(u_tint, 0.30f, 0.48f, 0.34f);
-                    else if (tint < 9.5f) glUniform3f(u_tint, 0.62f, 0.66f, 0.72f); /* 9 cloud */
-                    else glUniform3f(u_tint, 0.30f, 0.48f, 0.34f); /* 10 planet */
+                /* Generic material: RGB + shader kind + alpha, all
+                   cartridge-declared (legacy tint codes are shim-mapped
+                   to this form in MainActivity). */
+                if (inst[8] != last_mat[0] || inst[9] != last_mat[1] ||
+                    inst[10] != last_mat[2] || inst[11] != last_mat[3] ||
+                    inst[12] != last_mat[4]) {
+                    for (int mi = 0; mi < 5; mi++) last_mat[mi] = inst[8 + mi];
+                    if (u_tint >= 0) glUniform3f(u_tint, inst[8], inst[9], inst[10]);
+                    if (u_kind >= 0) glUniform1f(u_kind, inst[11]);
+                    if (u_alpha >= 0) glUniform1f(u_alpha, inst[12]);
                 }
-                { int kind_i = tint > 9.5f ? 4 : tint > 8.5f ? 3 : tint > 7.5f && tint < 8.5f ? 1 : /* 5.30 planet4/cloud3/terrain1 */
-                    ((tint > 2.5f && tint < 4.5f) || (tint > 6.5f && tint < 7.5f)) ? 2 : 0;
-                  if (u_kind >= 0 && kind_i != last_kind) {
-                      last_kind = kind_i; glUniform1f(u_kind, (float)kind_i); } }
                 float imodel[16], imvp[16];
                 if (iyaw > 900.0f) mat4_model(imodel, t * 1.3f + (float)ii, t * 0.9f + (float)ii * 0.7f, 0.0f, is);
                 else mat4_model(imodel, ipitch, iyaw, 0.0f, is);
@@ -2117,7 +2054,7 @@ static void *gl_render_thread(void *arg) {
                 mat4_mul(imvp, vp, imodel);
                 if (u_model >= 0) glUniformMatrix4fv(u_model, 1, GL_FALSE, imodel);
                 if (u_mvp >= 0) glUniformMatrix4fv(u_mvp, 1, GL_FALSE, imvp);
-                int islot = (int)(inst_local[ii * 8 + 7] + 0.5f);
+                int islot = (int)(inst[7] + 0.5f);
                 int eff_slot = (islot > 0 && islot < GL_MAX_SLOTS && slot_vao[islot] && slot_idx_count[islot] > 0) ? islot : 0;
                 if (eff_slot != skin_slot) { skin_slot = eff_slot; upload_skin(eff_slot, u_bones, u_skinOn); }
                 if (islot > 0 && islot < GL_MAX_SLOTS && slot_vao[islot] && slot_idx_count[islot] > 0) {
@@ -2532,10 +2469,10 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
         return JNI_TRUE;
     }
     jsize len = (*env)->GetArrayLength(env, jdata);
-    int cnt = len / 8;
+    int cnt = len / GL_INST_STRIDE;
     if (cnt > g_gl_instance_cap) {
         int new_cap = (cnt < 64) ? 64 : cnt;
-        float *nbuf = (float *)realloc(g_gl_instances, (size_t)new_cap * 8 * sizeof(float));
+        float *nbuf = (float *)realloc(g_gl_instances, (size_t)new_cap * GL_INST_STRIDE * sizeof(float));
         if (!nbuf) {
             pthread_mutex_unlock(&g_gl_state_mutex);
             return JNI_FALSE;
@@ -2544,9 +2481,11 @@ Java_com_cancode_gameloader_MainActivity_nativeSetGlInstances(
         g_gl_instance_cap = new_cap;
     }
     if (cnt > 0) {
-        (*env)->GetFloatArrayRegion(env, jdata, 0, cnt * 8, g_gl_instances);
-        for (int i = 0; i < cnt * 8; i++)
-            if (!isfinite(g_gl_instances[i])) g_gl_instances[i] = (i % 8 == 3) ? 0.3f : 0.0f;
+        (*env)->GetFloatArrayRegion(env, jdata, 0, cnt * GL_INST_STRIDE, g_gl_instances);
+        for (int i = 0; i < cnt * GL_INST_STRIDE; i++)
+            if (!isfinite(g_gl_instances[i]))
+                g_gl_instances[i] = (i % GL_INST_STRIDE == 3) ? 0.3f
+                    : (i % GL_INST_STRIDE == 12) ? 1.0f : 0.0f;
     }
     g_gl_instance_count = cnt;
     pthread_mutex_unlock(&g_gl_state_mutex);
