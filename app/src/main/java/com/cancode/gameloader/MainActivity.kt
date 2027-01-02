@@ -179,44 +179,42 @@ internal fun bridgeHudButtons(arr: org.json.JSONArray?): List<HudBtn> {
 // fields onto the generic declaration so old zips render identically.
 // New cartridges declare everything themselves and never touch this.
 internal fun legacyHudMeters(obj: JSONObject): List<HudMeter> {
-    val c = android.graphics.Color
     val out = mutableListOf(
-        HudMeter("", bridgeFiniteF(obj.optDouble("shield", 1.0), 1f, 0f, 1f), c.rgb(60, 200, 255), big = true),
-        HudMeter("", bridgeFiniteF(obj.optDouble("hull", 1.0), 1f, 0f, 1f), c.rgb(255, 170, 60), big = true))
+        HudMeter("", bridgeFiniteF(obj.optDouble("shield", 1.0), 1f, 0f, 1f), android.graphics.Color.rgb(60, 200, 255), big = true),
+        HudMeter("", bridgeFiniteF(obj.optDouble("hull", 1.0), 1f, 0f, 1f), android.graphics.Color.rgb(255, 170, 60), big = true))
     fun add(key: String, label: String, col: Int, warn: Int = 0, warnAbove: Float = 2f) {
         val v = bridgeFiniteF(obj.optDouble(key, -1.0), -1f, -1f, 1f)
         if (v >= 0f) out.add(HudMeter(label, v, col, warn, warnAbove))
     }
-    add("boost", "BOOST", c.rgb(80, 230, 255))
-    add("heat", "HEAT", c.rgb(255, 110, 170), c.rgb(255, 60, 60), 0.7f)
-    add("emp", "EMP", c.rgb(255, 200, 80))
-    add("charge", "CHG", c.rgb(255, 213, 79))
+    add("boost", "BOOST", android.graphics.Color.rgb(80, 230, 255))
+    add("heat", "HEAT", android.graphics.Color.rgb(255, 110, 170), android.graphics.Color.rgb(255, 60, 60), 0.7f)
+    add("emp", "EMP", android.graphics.Color.rgb(255, 200, 80))
+    add("charge", "CHG", android.graphics.Color.rgb(255, 213, 79))
     val prog = bridgeFiniteF(obj.optDouble("progress", -1.0), -1f, -1f, 1f)
     if (prog >= 0f) out.add(HudMeter(
         bridgeCapText(obj.optString("progressLabel", "TASK"), 24).ifEmpty { "TASK" },
-        prog, c.rgb(120, 255, 140)))
+        prog, android.graphics.Color.rgb(120, 255, 140)))
     return out
 }
 internal fun legacyHudButtons(): List<HudBtn> {
-    val c = android.graphics.Color
     val load = setOf("descent", "landed") // hidden contexts (legacy rule)
     return listOf(
-        HudBtn("pause", "PAUSE", 0.89f, 0.565f, 0.048f, c.rgb(255, 190, 110)),
-        HudBtn("cam", "CAM", 0.89f, 0.64f, 0.048f, c.rgb(170, 140, 255)),
-        HudBtn("wing", "WING", 0.735f, 0.64f, 0.048f, c.rgb(255, 140, 190),
+        HudBtn("pause", "PAUSE", 0.89f, 0.565f, 0.048f, android.graphics.Color.rgb(255, 190, 110)),
+        HudBtn("cam", "CAM", 0.89f, 0.64f, 0.048f, android.graphics.Color.rgb(170, 140, 255)),
+        HudBtn("wing", "WING", 0.735f, 0.64f, 0.048f, android.graphics.Color.rgb(255, 140, 190),
             hide = setOf("descent", "landed", "space", "approach")),
-        HudBtn("emp", "EMP", 0.735f, 0.715f, 0.048f, c.rgb(0, 229, 255), hide = setOf("landed")),
-        HudBtn("boost", "BOOST", 0.89f, 0.715f, 0.060f, c.rgb(255, 170, 60)),
-        HudBtn("brake", "BRAKE", 0.735f, 0.79f, 0.060f, c.rgb(90, 230, 190)),
-        HudBtn("bomb", "BOMB", 0.89f, 0.79f, 0.060f, c.rgb(255, 170, 60), hide = setOf("landed")),
-        HudBtn("rollL", "<ROLL", 0.11f, 0.645f, 0.048f, c.rgb(105, 240, 174), hide = setOf("landed")),
-        HudBtn("rollR", "ROLL>", 0.29f, 0.645f, 0.048f, c.rgb(105, 240, 174), hide = setOf("landed")),
-        HudBtn("dodge", "DODGE", 0.20f, 0.56f, 0.048f, c.rgb(255, 64, 129), hide = setOf("landed")),
-        HudBtn("stress", "LOAD", 0.11f, 0.30f, 0.048f, c.rgb(255, 64, 129),
+        HudBtn("emp", "EMP", 0.735f, 0.715f, 0.048f, android.graphics.Color.rgb(0, 229, 255), hide = setOf("landed")),
+        HudBtn("boost", "BOOST", 0.89f, 0.715f, 0.060f, android.graphics.Color.rgb(255, 170, 60)),
+        HudBtn("brake", "BRAKE", 0.735f, 0.79f, 0.060f, android.graphics.Color.rgb(90, 230, 190)),
+        HudBtn("bomb", "BOMB", 0.89f, 0.79f, 0.060f, android.graphics.Color.rgb(255, 170, 60), hide = setOf("landed")),
+        HudBtn("rollL", "<ROLL", 0.11f, 0.645f, 0.048f, android.graphics.Color.rgb(105, 240, 174), hide = setOf("landed")),
+        HudBtn("rollR", "ROLL>", 0.29f, 0.645f, 0.048f, android.graphics.Color.rgb(105, 240, 174), hide = setOf("landed")),
+        HudBtn("dodge", "DODGE", 0.20f, 0.56f, 0.048f, android.graphics.Color.rgb(255, 64, 129), hide = setOf("landed")),
+        HudBtn("stress", "LOAD", 0.11f, 0.30f, 0.048f, android.graphics.Color.rgb(255, 64, 129),
             hide = load, hideOnPanel = true),
-        HudBtn("fleet", "FLEET", 0.11f, 0.385f, 0.048f, c.rgb(120, 170, 255),
+        HudBtn("fleet", "FLEET", 0.11f, 0.385f, 0.048f, android.graphics.Color.rgb(120, 170, 255),
             hide = setOf("descent", "landed", "space", "approach"), hideOnPanel = true),
-        HudBtn("bench", "BENCH", 0.11f, 0.47f, 0.048f, c.rgb(170, 120, 255),
+        HudBtn("bench", "BENCH", 0.11f, 0.47f, 0.048f, android.graphics.Color.rgb(170, 120, 255),
             hide = setOf("descent", "landed", "space", "approach"), hideOnPanel = true))
 }
 // Legacy instance material shim: pre-5.34 items carried a tint code
