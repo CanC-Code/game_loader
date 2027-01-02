@@ -27,11 +27,11 @@ internal fun panelTapLine(offsetY: Float, lineCount: Int): Int {
     return if (line in 1..lineCount) line else 0
 }
 
-internal data class HudMeter(
+data class HudMeter(
     val label: String, val value: Float, val color: Int,
     val warnColor: Int = 0, val warnAbove: Float = 2f, val big: Boolean = false
 )
-internal data class HudBtn(
+data class HudBtn(
     val id: String, val label: String, val fx: Float, val fy: Float,
     val fr: Float, val color: Int,
     val show: Set<String> = emptySet(), val hide: Set<String> = emptySet(),
